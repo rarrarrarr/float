@@ -28,10 +28,12 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 - `status.rs` reads `.cast/status.json` in screed's folder, where cast says how each TV is
   doing. screed's README describes it. float deletes it before starting cast, because a
   killed one leaves its last status behind.
+- `tv.rs` turns a Samsung TV off, by pressing a button on its network remote. This is in
+  float because only float knows that the PC was locked. To screed, every stop is the same.
 - `icon.rs` draws the icon. `build.rs` uses it too, and writes the resource file that gives
   `float.exe` its icon and version details. So `icon.rs` can't use the rest of float.
 - One thread does all the work. Other threads only wait for something, then post a
-  message to the window.
+  message to the window. The one that turns off the TV just writes to the log.
 - Windows can call the window while the app is busy, so `deliver` in `windows.rs` queues
   messages. Don't borrow the app anywhere else.
 
@@ -43,6 +45,9 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
   now. A fresh cast ignores screed's quiet hours, so it could turn the TV on at night.
 - `cast.pid` lets a new float wait for the cast of one that was killed. Two casts at
   once would fight over the TV and port 4399.
+- The TV is turned off only after cast has exited, only if the PC is still locked, and only
+  if the page was up. Otherwise it could turn off a video that someone is watching. A TV that
+  asks for permission can take a minute, so `tv_wanted` calls it off if cast starts again.
 - The 90 seconds are counted in timer ticks, not by a clock, so that sleep doesn't
   use them up.
 - Use `CREATE_NO_WINDOW`, not `DETACHED_PROCESS`. The server runs `git` and `gh`, which

@@ -1,5 +1,5 @@
 //! A tray app that runs screed's server and cast with no windows, and takes the
-//! dashboard off the TV while this PC is locked.
+//! dashboard off the TV while this PC is locked. It can turn the TV off then too.
 
 #![windows_subsystem = "windows"]
 
@@ -12,6 +12,7 @@ mod process;
 mod settings;
 mod status;
 mod tray;
+mod tv;
 mod windows;
 
 use std::env;
