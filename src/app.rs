@@ -30,6 +30,8 @@ pub const PAUSED_FILE: &str = "paused";
 const SIGN_OUT_TIME: Duration = Duration::from_millis(4500);
 /// The server usually answers within a second.
 const SERVER_SLOW_MS: u32 = 30_000;
+/// How often to ask a running server if it still answers.
+const CHECK_SERVER_MS: u32 = 60_000;
 /// How often to read what cast says about the TVs. It looks at them every 10 seconds.
 const CHECK_CAST_MS: u32 = 2_000;
 
@@ -104,7 +106,12 @@ impl App {
             Message::Command(command) => self.obey(command),
             Message::ServerReady { run } if run == self.server_run => {
                 self.window.stop_timer(Timer::ServerSlow);
+                self.window.set_timer(Timer::CheckServer, CHECK_SERVER_MS);
                 self.decide(Event::ServerReady);
+            }
+            Message::CheckServer => self.check_server(),
+            Message::ServerChecked { run, answered } if run == self.server_run => {
+                self.decide(Event::ServerChecked { answered });
             }
             Message::ServerExited { run, code } if run == self.server_run => {
                 log::write(&format!("The server stopped (exit code {code})."));
@@ -117,6 +124,7 @@ impl App {
             }
             // About an earlier run.
             Message::ServerReady { .. }
+            | Message::ServerChecked { .. }
             | Message::ServerExited { .. }
             | Message::CastExited { .. } => {}
             Message::AddIcon => {
@@ -159,7 +167,11 @@ impl App {
     }
 
     fn decide(&mut self, event: Event) {
-        if event != Event::StopTick {
+        // These two would fill the log.
+        if !matches!(
+            event,
+            Event::StopTick | Event::ServerChecked { answered: true }
+        ) {
             log::write(&format!("{event:?}"));
         }
         for action in self.control.handle(event) {
@@ -193,6 +205,12 @@ impl App {
         match action {
             Action::StartServer => self.start_server(),
             Action::RetryServerIn(secs) => self.window.set_timer(Timer::RetryServer, secs * 1000),
+            Action::KillServer => {
+                log::write("The server is running, but has stopped answering.");
+                if let Some(server) = &self.server {
+                    server.kill();
+                }
+            }
             Action::StartCast => {
                 if let Err(error) = self.start_cast() {
                     self.decide(Event::CastCantStart(error.to_string()));
@@ -236,7 +254,7 @@ impl App {
     fn start_server(&mut self) {
         self.window.stop_timer(Timer::RetryServer);
         self.server_started = Instant::now();
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.settings.port));
+        let address = self.server_address();
         if let Err(error) = TcpListener::bind(address)
             && error.kind() == io::ErrorKind::AddrInUse
         {
@@ -276,7 +294,23 @@ impl App {
         Ok(())
     }
 
+    fn server_address(&self) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, self.settings.port))
+    }
+
+    /// Asks on another thread, because a frozen server takes a while to give up on.
+    fn check_server(&self) {
+        let (window, run, address) = (self.window, self.server_run, self.server_address());
+        let asking = thread::Builder::new()
+            .stack_size(SMALL_STACK)
+            .spawn(move || window.post_server_checked(run, answers(address)));
+        if let Err(error) = asking {
+            log::write(&format!("Can't check the server: {error}"));
+        }
+    }
+
     fn server_is_gone(&mut self) {
+        self.window.stop_timer(Timer::CheckServer);
         self.server_gone.store(true, Ordering::Relaxed);
         self.window.stop_timer(Timer::ServerSlow);
         self.server_run += 1; // So that nothing more is heard from this one.

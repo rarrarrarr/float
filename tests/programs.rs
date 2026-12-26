@@ -29,7 +29,7 @@ use windows_sys::core::w;
 
 type Test = (&'static str, fn(&mut Float));
 
-const TESTS: [Test; 12] = [
+const TESTS: [Test; 13] = [
     ("icon and version details", icon_and_version_details),
     ("install and update", install_and_update),
     ("lock, unlock and quit", lock_unlock_and_quit),
@@ -37,6 +37,7 @@ const TESTS: [Test; 12] = [
     ("float is killed", float_is_killed),
     ("the server crashes", the_server_crashes),
     ("the server doesn't answer", the_server_does_not_answer),
+    ("the server freezes", the_server_freezes),
     ("the port is in use", the_port_is_in_use),
     ("cast exits by itself", cast_exits_by_itself),
     ("cast never stops", cast_never_stops),
@@ -163,6 +164,26 @@ fn the_server_does_not_answer(float: &mut Float) {
     assert!(!float.page_is_on());
     float.set("server-silent", false);
     float.wait_for_page(true);
+}
+
+fn the_server_freezes(float: &mut Float) {
+    float.start();
+    float.wait_for_page(true);
+    float.wait_for_log("ServerReady", 1);
+    let server = float.last_id("server");
+    float.set("server-frozen", true);
+    for _ in 0..3 {
+        float.post(WM_TIMER, CHECK_SERVER, 0); // Instead of waiting a minute.
+    }
+    float.wait_for_log("ServerChecked { answered: false }", 3);
+    float.wait_for_log("ServerExited", 1);
+    assert!(!is_running(server));
+
+    float.set("server-frozen", false);
+    float.post(WM_TIMER, RETRY_SERVER, 0);
+    float.wait_for_log("ServerReady", 2);
+    assert_ne!(float.last_id("server"), server);
+    assert_eq!(float.toy_lines("page").len(), 1, "cast was disturbed");
 }
 
 fn the_port_is_in_use(float: &mut Float) {
@@ -294,8 +315,10 @@ fn install_and_update(float: &mut Float) {
 const CAST_NOW: usize = 1;
 const PAUSE: usize = 2;
 const QUIT: usize = 4;
+const RETRY_SERVER: usize = 1;
 const STOP_TICK: usize = 2;
 const SERVER_SLOW: usize = 4;
+const CHECK_SERVER: usize = 6;
 const ON_COMMAND: u32 = WM_APP;
 
 /// One float, in a folder of its own.
@@ -591,6 +614,9 @@ fn play_server() {
     for stream in listener.incoming() {
         let mut request = [0; 1024];
         let Ok(mut stream) = stream else { continue };
+        while Path::new("server-frozen").exists() {
+            thread::sleep(Duration::from_millis(20));
+        }
         let length = stream.read(&mut request).unwrap_or(0);
         if request[..length].starts_with(b"GET /crash") {
             process::exit(3);
