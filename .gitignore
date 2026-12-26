@@ -1,0 +1,7 @@
+/target
+# This PC's settings, and files that float writes next to them.
+/float.conf
+/float.log
+/cast.pid
+/paused
+CLAUDE.local.md

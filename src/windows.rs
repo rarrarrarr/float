@@ -1,0 +1,321 @@
+//! float's hidden window, which is how Windows tells it about locks, sign-outs and
+//! timers, and other small dealings with Windows.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::error::Error;
+use std::io;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT,
+    WPARAM,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+    WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification,
+    WTSSessionInfoEx,
+};
+use windows_sys::Win32::System::Threading::{CreateMutexW, SetProcessShutdownParameters};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MB_ICONINFORMATION,
+    MB_SETFOREGROUND, MSG, MessageBoxW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    SW_SHOWNORMAL, SetTimer, TranslateMessage, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
+    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
+};
+use windows_sys::core::w;
+
+use crate::app::App;
+use crate::control::Event;
+use crate::tray::Command;
+
+const RUN_KEY: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const NAME: *const u16 = w!("float");
+
+/// What the window passes on to the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    Event(Event),
+    Command(Command),
+    // These have the number of the run they're about, because another one may have
+    // started by the time they arrive.
+    ServerReady { run: usize },
+    ServerExited { run: usize, code: i32 },
+    CastExited { run: usize, code: i32 },
+    AddIcon,
+    SessionEnding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Timer {
+    RetryServer = 1,
+    StopTick,
+    AddIcon,
+}
+
+const ON_COMMAND: u32 = WM_APP;
+const ON_SERVER_READY: u32 = WM_APP + 1;
+const ON_SERVER_EXITED: u32 = WM_APP + 2;
+const ON_CAST_EXITED: u32 = WM_APP + 3;
+
+/// The hidden window. A number and not a pointer, so that other threads can post to it.
+#[derive(Clone, Copy)]
+pub struct Window(isize);
+
+impl Window {
+    pub fn post_command(self, command: Command) {
+        self.post(ON_COMMAND, command as usize, 0);
+    }
+
+    pub fn post_server_ready(self, run: usize) {
+        self.post(ON_SERVER_READY, run, 0);
+    }
+
+    pub fn post_server_exited(self, run: usize, code: i32) {
+        self.post(ON_SERVER_EXITED, run, code);
+    }
+
+    pub fn post_cast_exited(self, run: usize, code: i32) {
+        self.post(ON_CAST_EXITED, run, code);
+    }
+
+    fn post(self, id: u32, wparam: usize, lparam: i32) {
+        unsafe { PostMessageW(self.0 as HWND, id, wparam, lparam as isize) };
+    }
+
+    pub fn set_timer(self, timer: Timer, millis: u32) {
+        unsafe { SetTimer(self.0 as HWND, timer as usize, millis, None) };
+    }
+
+    pub fn stop_timer(self, timer: Timer) {
+        unsafe { KillTimer(self.0 as HWND, timer as usize) };
+    }
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static MESSAGES: RefCell<VecDeque<Message>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// Windows can call the window again while the app is busy, such as while it changes the
+/// icon. Those messages wait here until it's done.
+fn deliver(message: Message) {
+    MESSAGES.with_borrow_mut(|messages| messages.push_back(message));
+    APP.with(|app| {
+        let Ok(mut app) = app.try_borrow_mut() else {
+            return;
+        };
+        let Some(app) = app.as_mut() else { return };
+        while let Some(message) = MESSAGES.with_borrow_mut(VecDeque::pop_front) {
+            app.handle(message);
+        }
+    });
+}
+
+/// Explorer sends this when it has a new taskbar, which has none of the old icons.
+pub fn taskbar_created() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
+fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
+    let (run, code) = (wparam, lparam as i32);
+    Some(match id {
+        ON_COMMAND => Message::Command(Command::from_number(wparam)?),
+        ON_SERVER_READY => Message::ServerReady { run },
+        ON_SERVER_EXITED => Message::ServerExited { run, code },
+        ON_CAST_EXITED => Message::CastExited { run, code },
+        WM_WTSSESSION_CHANGE => match wparam as u32 {
+            WTS_SESSION_LOCK => Message::Event(Event::Locked),
+            WTS_SESSION_UNLOCK => Message::Event(Event::Unlocked),
+            _ => return None,
+        },
+        WM_TIMER if wparam == Timer::RetryServer as usize => Message::Event(Event::ServerRetryDue),
+        WM_TIMER if wparam == Timer::StopTick as usize => Message::Event(Event::StopTick),
+        WM_TIMER if wparam == Timer::AddIcon as usize => Message::AddIcon,
+        // This is how `taskkill` without /F asks.
+        WM_CLOSE => Message::Command(Command::Quit),
+        // With 0, something stopped the sign-out.
+        WM_ENDSESSION if wparam != 0 => Message::SessionEnding,
+        _ => return None,
+    })
+}
+
+unsafe extern "system" fn on_message(
+    window: HWND,
+    id: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if id == WM_QUERYENDSESSION {
+        return 1; // Go ahead. WM_ENDSESSION follows, once it's certain.
+    }
+    if id == taskbar_created() {
+        // tray-icon adds the icon again by itself, but maybe with an old look.
+        Window(window as isize).set_timer(Timer::AddIcon, 1000);
+        return 0;
+    }
+    if let Some(message) = to_message(id, wparam, lparam) {
+        deliver(message);
+        return 0;
+    }
+    unsafe { DefWindowProcW(window, id, wparam, lparam) }
+}
+
+/// Call this before anything makes a window.
+pub fn prepare() {
+    unsafe {
+        // Or Windows would blur the icon and menu on a scaled screen.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // On sign-out, Windows ends the programs with the highest number first. The usual is
+        // 0x280, so this gives float its turn while cast is still running.
+        SetProcessShutdownParameters(0x3ff, 0);
+    }
+}
+
+/// Makes a normal window that's never shown. A message-only one isn't told about
+/// sign-outs or new taskbars.
+pub fn create_window() -> Result<Window, Box<dyn Error>> {
+    let window = unsafe {
+        let module = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(on_message),
+            hInstance: module,
+            lpszClassName: NAME,
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            NAME,
+            NAME,
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        )
+    };
+    if window.is_null() {
+        return Err(io::Error::last_os_error().into());
+    }
+    // Right after signing in, the service behind this may still be starting.
+    let mut tries = 0;
+    while unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } == 0 {
+        let error = io::Error::last_os_error();
+        tries += 1;
+        if tries == 30 {
+            return Err(format!("Windows won't say when this PC is locked: {error}").into());
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    Ok(Window(window as isize))
+}
+
+/// Handles messages until the app quits.
+pub fn run(mut app: App) {
+    app.start();
+    APP.set(Some(app));
+    let mut message = MSG::default();
+    unsafe {
+        while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    // Taken out first, because removing its icon can bring more messages.
+    let app = APP.take();
+    drop(app);
+}
+
+/// Windows can sign in and lock by itself after an update, so float may start locked.
+pub fn is_locked() -> bool {
+    unsafe {
+        let (mut data, mut size) = (null_mut(), 0);
+        let ok = WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut data,
+            &mut size,
+        );
+        if ok == 0 || data.is_null() {
+            return false;
+        }
+        let info = data.cast::<WTSINFOEXW>().read_unaligned();
+        WTSFreeMemory(data.cast());
+        info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+    }
+}
+
+/// None if another float is running. Keep the result for as long as this one runs.
+pub fn only_one() -> Option<OwnedHandle> {
+    unsafe {
+        let mutex = CreateMutexW(null(), 0, w!(r"Local\float-tray-app"));
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        if mutex.is_null() {
+            return None;
+        }
+        let mutex = OwnedHandle::from_raw_handle(mutex);
+        (!exists).then_some(mutex)
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// Opens a folder or an address with whatever usually opens it.
+pub fn open(target: &str) {
+    let target = wide(target);
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
+pub fn tell(text: &str) {
+    let style = MB_ICONINFORMATION | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), NAME, style) };
+}
+
+pub fn start_at_login(on: bool) -> Result<(), Box<dyn Error>> {
+    let error = if on {
+        let command = wide(&format!("\"{}\"", std::env::current_exe()?.display()));
+        let bytes = size_of_val(&command[..]) as u32;
+        let data = command.as_ptr().cast();
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, NAME, REG_SZ, data, bytes) }
+    } else {
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, NAME) } {
+            ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
+            error => error,
+        }
+    };
+    if error != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(error as i32).into());
+    }
+    Ok(())
+}

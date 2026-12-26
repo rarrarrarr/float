@@ -1,0 +1,410 @@
+//! Decides when to start and stop the two programs. Nothing here touches Windows, so
+//! the tests can cover all of it.
+
+/// How long cast gets to stop. Killing it can leave the page on the TV.
+pub const CAST_STOP_SECS: u32 = 90;
+const FIRST_RETRY_SECS: u32 = 5;
+const LONGEST_RETRY_SECS: u32 = 5 * 60;
+/// A server that ran this long was fine, so its next restart is quick again.
+const STABLE_SECS: u64 = 10 * 60;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// The server answers.
+    ServerReady,
+    /// The server stopped, or couldn't be started.
+    ServerExited {
+        ran_secs: u64,
+    },
+    ServerRetryDue,
+    PortInUse,
+    CastExited {
+        code: i32,
+    },
+    CastCantStart(String),
+    /// Another second has passed while cast was stopping.
+    StopTick,
+    Locked,
+    Unlocked,
+    CastNow,
+    TogglePause,
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    StartServer,
+    RetryServerIn(u32),
+    StartCast,
+    /// Asks cast to stop, by closing its input.
+    CloseCastInput,
+    KillCast,
+    SavePaused(bool),
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Server {
+    Starting,
+    Ready,
+    Crashed,
+    PortInUse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cast {
+    Off,
+    Running,
+    Stopping { secs: u32 },
+}
+
+/// What the tray icon looks like.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Look {
+    Casting,
+    Idle,
+    Problem,
+}
+
+pub struct Control {
+    server: Server,
+    retry_secs: u32,
+    cast: Cast,
+    /// Why cast is off, if nobody asked for that. It isn't restarted by itself, because a
+    /// fresh start ignores screed's quiet hours and could turn the TV on at night.
+    cast_problem: Option<String>,
+    locked: bool,
+    paused: bool,
+    quitting: bool,
+}
+
+impl Control {
+    /// `cast_leftover` is whether an earlier float's cast is still cleaning up.
+    pub fn new(locked: bool, paused: bool, cast_leftover: bool) -> Self {
+        Self {
+            server: Server::Starting,
+            retry_secs: FIRST_RETRY_SECS,
+            cast: if cast_leftover {
+                Cast::Stopping { secs: 0 }
+            } else {
+                Cast::Off
+            },
+            cast_problem: None,
+            locked,
+            paused,
+            quitting: false,
+        }
+    }
+
+    pub fn handle(&mut self, event: Event) -> Vec<Action> {
+        let mut actions = Vec::new();
+        match event {
+            Event::ServerReady => self.server = Server::Ready,
+            Event::ServerExited { ran_secs } => {
+                self.server = Server::Crashed;
+                if ran_secs >= STABLE_SECS {
+                    self.retry_secs = FIRST_RETRY_SECS;
+                }
+                if !self.quitting {
+                    actions.push(Action::RetryServerIn(self.retry_secs));
+                }
+                self.retry_secs = (self.retry_secs * 2).min(LONGEST_RETRY_SECS);
+            }
+            Event::ServerRetryDue => {
+                if self.server == Server::Crashed && !self.quitting {
+                    self.start_server(&mut actions);
+                }
+            }
+            Event::PortInUse => self.server = Server::PortInUse,
+            Event::CastExited { code } => {
+                if self.cast == Cast::Running {
+                    self.cast_problem = Some(format!("stopped by itself (exit code {code})"));
+                }
+                self.cast = Cast::Off;
+            }
+            Event::CastCantStart(why) => {
+                self.cast = Cast::Off;
+                self.cast_problem = Some(why);
+            }
+            Event::StopTick => {
+                if let Cast::Stopping { secs } = &mut self.cast {
+                    *secs += 1;
+                    if *secs == CAST_STOP_SECS {
+                        actions.push(Action::KillCast);
+                    }
+                }
+            }
+            Event::Locked => self.locked = true,
+            Event::Unlocked => {
+                self.locked = false;
+                self.try_again(&mut actions);
+            }
+            Event::CastNow => {
+                // Only someone at an unlocked PC can click this.
+                self.locked = false;
+                self.set_paused(false, &mut actions);
+                self.try_again(&mut actions);
+                self.stop_cast(&mut actions); // It starts again once it's off.
+            }
+            Event::TogglePause => {
+                self.locked = false;
+                self.set_paused(!self.paused, &mut actions);
+                if !self.paused {
+                    self.try_again(&mut actions);
+                }
+            }
+            Event::Quit => self.quitting = true,
+        }
+
+        if self.locked || self.paused || self.quitting {
+            self.stop_cast(&mut actions);
+        }
+        if self.cast == Cast::Off {
+            if self.quitting {
+                actions.push(Action::Exit);
+            } else if self.wants_cast() && self.server == Server::Ready {
+                self.cast = Cast::Running;
+                actions.push(Action::StartCast);
+            }
+        }
+        actions
+    }
+
+    fn wants_cast(&self) -> bool {
+        !self.locked && !self.paused && !self.quitting && self.cast_problem.is_none()
+    }
+
+    fn start_server(&mut self, actions: &mut Vec<Action>) {
+        self.server = Server::Starting;
+        actions.push(Action::StartServer);
+    }
+
+    fn stop_cast(&mut self, actions: &mut Vec<Action>) {
+        if self.cast == Cast::Running {
+            self.cast = Cast::Stopping { secs: 0 };
+            actions.push(Action::CloseCastInput);
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool, actions: &mut Vec<Action>) {
+        if self.paused != paused {
+            self.paused = paused;
+            actions.push(Action::SavePaused(paused));
+        }
+    }
+
+    /// Someone is here, so it's worth another go at whatever failed.
+    fn try_again(&mut self, actions: &mut Vec<Action>) {
+        self.cast_problem = None;
+        if self.server == Server::PortInUse && !self.quitting {
+            self.start_server(actions);
+        }
+    }
+
+    pub fn is_stopping_cast(&self) -> bool {
+        matches!(self.cast, Cast::Stopping { .. })
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn server_status(&self) -> &'static str {
+        match self.server {
+            Server::Starting => "starting",
+            Server::Ready => "running",
+            Server::Crashed => "stopped, will try again",
+            Server::PortInUse => "its port is already in use",
+        }
+    }
+
+    pub fn cast_status(&self) -> &str {
+        match self.cast {
+            Cast::Running => "running",
+            Cast::Stopping { .. } => "stopping",
+            Cast::Off if self.paused => "paused",
+            Cast::Off if self.locked => "off while locked",
+            Cast::Off => match &self.cast_problem {
+                Some(why) => why,
+                None => "waiting for the server",
+            },
+        }
+    }
+
+    pub fn look(&self) -> Look {
+        if matches!(self.server, Server::Crashed | Server::PortInUse) || self.cast_problem.is_some()
+        {
+            Look::Problem
+        } else if self.cast == Cast::Running {
+            Look::Casting
+        } else {
+            Look::Idle
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unlocked, with the server and cast both running.
+    fn casting() -> Control {
+        let mut control = Control::new(false, false, false);
+        assert_eq!(
+            control.handle(Event::ServerReady),
+            [Action::StartCast],
+            "cast starts once the server answers"
+        );
+        control
+    }
+
+    const EXITED: Event = Event::CastExited { code: 0 };
+
+    #[test]
+    fn lock_stops_cast_and_unlock_starts_it() {
+        let mut control = casting();
+        assert_eq!(control.handle(Event::Locked), [Action::CloseCastInput]);
+        assert_eq!(control.handle(EXITED), []);
+        assert_eq!(control.cast_status(), "off while locked");
+        assert_eq!(control.look(), Look::Idle);
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
+    }
+
+    #[test]
+    fn a_quick_unlock_waits_for_the_old_cast() {
+        let mut control = casting();
+        control.handle(Event::Locked);
+        assert_eq!(control.handle(Event::Unlocked), []);
+        assert_eq!(control.handle(EXITED), [Action::StartCast]);
+    }
+
+    #[test]
+    fn a_quick_unlock_and_lock_leaves_cast_off() {
+        let mut control = casting();
+        control.handle(Event::Locked);
+        control.handle(Event::Unlocked);
+        assert_eq!(control.handle(Event::Locked), []);
+        assert_eq!(control.handle(EXITED), []);
+    }
+
+    #[test]
+    fn pausing_survives_a_lock_and_unlock() {
+        let mut control = casting();
+        assert_eq!(
+            control.handle(Event::TogglePause),
+            [Action::SavePaused(true), Action::CloseCastInput]
+        );
+        control.handle(EXITED);
+        control.handle(Event::Locked);
+        assert_eq!(control.handle(Event::Unlocked), []);
+        assert_eq!(control.cast_status(), "paused");
+        assert_eq!(
+            control.handle(Event::TogglePause),
+            [Action::SavePaused(false), Action::StartCast]
+        );
+    }
+
+    #[test]
+    fn cast_now_resumes_if_paused() {
+        let mut control = Control::new(false, true, false);
+        assert_eq!(control.handle(Event::ServerReady), []);
+        assert_eq!(
+            control.handle(Event::CastNow),
+            [Action::SavePaused(false), Action::StartCast]
+        );
+    }
+
+    #[test]
+    fn cast_now_restarts_a_running_cast() {
+        let mut control = casting();
+        assert_eq!(control.handle(Event::CastNow), [Action::CloseCastInput]);
+        assert_eq!(control.handle(Event::CastNow), []);
+        assert_eq!(control.handle(EXITED), [Action::StartCast]);
+    }
+
+    #[test]
+    fn a_cast_that_exits_by_itself_waits_for_someone() {
+        for wake in [Event::Unlocked, Event::CastNow] {
+            let mut control = casting();
+            assert_eq!(control.handle(Event::CastExited { code: 1 }), []);
+            assert_eq!(control.look(), Look::Problem);
+            assert!(control.cast_status().contains("exit code 1"));
+            // Not even a restarted server brings it back.
+            control.handle(Event::ServerExited { ran_secs: 1 });
+            control.handle(Event::ServerRetryDue);
+            assert_eq!(control.handle(Event::ServerReady), []);
+            assert_eq!(control.handle(wake), [Action::StartCast]);
+            assert_eq!(control.look(), Look::Casting);
+        }
+    }
+
+    #[test]
+    fn cast_is_killed_only_after_the_time_limit() {
+        let mut control = casting();
+        control.handle(Event::Locked);
+        for _ in 1..CAST_STOP_SECS {
+            assert_eq!(control.handle(Event::StopTick), []);
+        }
+        assert_eq!(control.handle(Event::StopTick), [Action::KillCast]);
+        assert_eq!(control.handle(Event::StopTick), []);
+        assert!(control.is_stopping_cast(), "until it has really exited");
+    }
+
+    #[test]
+    fn a_crashing_server_is_restarted_more_and_more_slowly() {
+        let mut control = casting();
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            // The running cast is left alone: it copes with a missing server.
+            match control.handle(Event::ServerExited { ran_secs: 1 })[..] {
+                [Action::RetryServerIn(secs)] => waits.push(secs),
+                ref other => panic!("{other:?}"),
+            }
+            assert_eq!(control.handle(Event::ServerRetryDue), [Action::StartServer]);
+        }
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
+        assert_eq!(
+            control.handle(Event::ServerExited { ran_secs: 3600 }),
+            [Action::RetryServerIn(5)]
+        );
+    }
+
+    #[test]
+    fn a_port_in_use_is_not_retried_until_someone_is_here() {
+        let mut control = Control::new(false, false, false);
+        assert_eq!(control.handle(Event::PortInUse), []);
+        assert_eq!(control.look(), Look::Problem);
+        assert_eq!(control.handle(Event::ServerRetryDue), []);
+        assert_eq!(control.handle(Event::Locked), []);
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartServer]);
+        assert_eq!(control.handle(Event::ServerReady), [Action::StartCast]);
+    }
+
+    #[test]
+    fn quit_waits_for_cast() {
+        let mut control = casting();
+        assert_eq!(control.handle(Event::Quit), [Action::CloseCastInput]);
+        assert_eq!(control.handle(Event::Unlocked), []);
+        assert_eq!(control.handle(EXITED), [Action::Exit]);
+    }
+
+    #[test]
+    fn quit_is_immediate_if_cast_is_off() {
+        let mut control = Control::new(false, true, false);
+        assert_eq!(control.handle(Event::Quit), [Action::Exit]);
+    }
+
+    #[test]
+    fn a_leftover_cast_finishes_before_a_new_one_starts() {
+        let mut control = Control::new(false, false, true);
+        assert_eq!(control.handle(Event::ServerReady), []);
+        assert_eq!(control.handle(EXITED), [Action::StartCast]);
+    }
+
+    #[test]
+    fn nothing_is_cast_if_float_starts_while_locked() {
+        let mut control = Control::new(true, false, false);
+        assert_eq!(control.handle(Event::ServerReady), []);
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
+    }
+}

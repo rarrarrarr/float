@@ -1,0 +1,57 @@
+# float
+
+A small Windows tray app that runs [screed](https://github.com/rarrarrarr/screed), a
+dashboard for TVs, with no terminals to keep open. While the PC is locked, it takes the
+dashboard off the TV.
+
+It uses about 1.5 MB of memory (its private working set, measured on Windows 11). Task
+Manager shows screed's own two programs separately, as `bun.exe`.
+
+## Setting it up
+
+You need [Rust](https://rustup.rs/), Bun, and a copy of screed that already works,
+with a `cast.toml` and a `cast` that has `--stop-with-stdin`.
+
+1. Copy `float.example.conf` to `float.conf`, and fill in where Bun and screed are.
+   Use `bun.exe` itself, not a shim.
+2. Run `cargo build --release`.
+3. Stop any copies of screed's `bun start` and `bun run cast`.
+4. Run `target\release\float.exe`.
+
+To start it whenever you sign in, run `target\release\float.exe --start-at-login` once.
+`--no-start-at-login` undoes that. Neither needs admin rights.
+
+float looks for `float.conf` in its own folder, then in each folder above it.
+
+## The icon
+
+It's a small TV: green while cast is running, empty while it's off, and red with a "!" if
+something is wrong. Point at it to see why. Green doesn't always mean that the dashboard
+is on the TV, because cast waits if the TV is in use.
+
+- **Open Glance** opens the dashboard in your browser.
+- **Cast now** resumes casting if it's paused, and otherwise restarts it.
+- **Pause casting** lasts until you resume it, even if you lock the PC or restart float.
+- **Open logs** opens screed's logs.
+- **Quit** takes the dashboard off the TV, then stops the server. This usually takes a
+  second or two, but can take longer if a cast was just starting.
+
+## What it does
+
+- **Locking** the PC stops cast. **Unlocking** starts it again, even in screed's quiet
+  hours. The server keeps running, so its charts have no gaps.
+- **If the server crashes**, float restarts it, waiting longer each time, up to 5 minutes.
+- **If cast exits by itself**, float leaves it off until you unlock the PC or pick Cast
+  now, so that it can't turn the TV on at night.
+- **If the server's port is in use**, float says so and tries again at the next unlock or
+  Cast now. Another copy of the server is the likely reason.
+- **If float crashes or is killed**, the server stops with it, and cast takes the
+  dashboard off the TV first. Ending the whole process tree kills cast too, which leaves
+  the dashboard on the TV.
+
+float writes what it does to `float.log`, next to `float.conf`.
+
+## Working on it
+
+Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`. Quit float before
+building a release, because Windows won't replace a program that's running.
