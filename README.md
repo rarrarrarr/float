@@ -15,17 +15,16 @@ with a `cast.toml` and a `cast` that has `--stop-with-stdin` and writes
 
 1. Copy `float.example.conf` to `float.conf`, and fill in where Bun and screed are.
    Use `bun.exe` itself, not a shim.
-2. Run `cargo build --release`.
-3. Stop any copies of screed's `bun start` and `bun run cast`.
-4. Run `target\release\float.exe --install`.
+2. Stop any copies of screed's `bun start` and `bun run cast`.
+3. Run `cargo install-float`.
 
-That copies float and its settings to `%LOCALAPPDATA%\Programs\float`, starts it, and has
-Windows start it whenever you sign in. It needs no admin rights.
+That builds float, copies it and its settings to `%LOCALAPPDATA%\Programs\float`, starts
+it, and has Windows start it whenever you sign in. It needs no admin rights.
 
 - **To change a setting** after that, edit the `float.conf` in that folder, then quit float
   and start it again.
-- **To update float**, build it and run `--install` again. It has the running float quit
-  first, and keeps your settings.
+- **To update float**, run `cargo install-float` again. It has the running float
+  quit first, and keeps your settings.
 - **To stop it starting when you sign in**, run `float.exe --no-start-at-login`.
   `--start-at-login` turns that on again.
 - **To remove it**, do that, quit float, and delete the folder.

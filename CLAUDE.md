@@ -57,8 +57,8 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 - Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`. GitHub runs all three
   on every pull request, where lint warnings fail too, and scans the code with CodeQL.
 - The user's float is in `%LOCALAPPDATA%\Programs\float`, with its own `float.conf` and
-  `float.log`. `target\release\float.exe --install` updates it, which takes the page off
-  the TV for a moment, so ask first. Never kill it.
+  `float.log`. `cargo install-float` updates it, which takes the page off the TV for
+  a moment, so ask first. Never kill it.
 - `tests/programs.rs` runs the real `float.exe` with toy programs, which the test program
   plays itself. Add a test there for anything about starting, stopping or killing. Wait for
   something to happen, never for a length of time, because GitHub's PCs are slow.
