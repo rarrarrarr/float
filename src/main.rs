@@ -5,6 +5,7 @@
 
 mod app;
 mod control;
+mod icon;
 mod install;
 mod log;
 mod process;
