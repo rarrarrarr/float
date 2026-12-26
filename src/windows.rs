@@ -58,10 +58,12 @@ pub enum Message {
     // These have the number of the run they're about, because another one may have
     // started by the time they arrive.
     ServerReady { run: usize },
+    ServerChecked { run: usize, answered: bool },
     ServerExited { run: usize, code: i32 },
     CastExited { run: usize, code: i32 },
     AddIcon,
     CheckCast,
+    CheckServer,
     SessionEnding,
 }
 
@@ -72,12 +74,14 @@ pub enum Timer {
     AddIcon,
     ServerSlow,
     CheckCast,
+    CheckServer,
 }
 
 const ON_COMMAND: u32 = WM_APP;
 const ON_SERVER_READY: u32 = WM_APP + 1;
 const ON_SERVER_EXITED: u32 = WM_APP + 2;
 const ON_CAST_EXITED: u32 = WM_APP + 3;
+const ON_SERVER_CHECKED: u32 = WM_APP + 4;
 
 /// The hidden window. A number and not a pointer, so that other threads can post to it.
 #[derive(Clone, Copy)]
@@ -90,6 +94,10 @@ impl Window {
 
     pub fn post_server_ready(self, run: usize) {
         self.post(ON_SERVER_READY, run, 0);
+    }
+
+    pub fn post_server_checked(self, run: usize, answered: bool) {
+        self.post(ON_SERVER_CHECKED, run, answered.into());
     }
 
     pub fn post_server_exited(self, run: usize, code: i32) {
@@ -158,6 +166,10 @@ fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
     Some(match id {
         ON_COMMAND => Message::Command(Command::from_number(wparam)?),
         ON_SERVER_READY => Message::ServerReady { run },
+        ON_SERVER_CHECKED => Message::ServerChecked {
+            run,
+            answered: code != 0,
+        },
         ON_SERVER_EXITED => Message::ServerExited { run, code },
         ON_CAST_EXITED => Message::CastExited { run, code },
         WM_WTSSESSION_CHANGE => match wparam as u32 {
@@ -170,6 +182,7 @@ fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
         WM_TIMER if wparam == Timer::AddIcon as usize => Message::AddIcon,
         WM_TIMER if wparam == Timer::ServerSlow as usize => Message::Event(Event::ServerSlow),
         WM_TIMER if wparam == Timer::CheckCast as usize => Message::CheckCast,
+        WM_TIMER if wparam == Timer::CheckServer as usize => Message::CheckServer,
         // This is how `taskkill` without /F asks.
         WM_CLOSE => Message::Command(Command::Quit),
         // With 0, something stopped the sign-out.

@@ -10,6 +10,8 @@ const FIRST_RETRY_SECS: u32 = 5;
 const LONGEST_RETRY_SECS: u32 = 5 * 60;
 /// A server that ran this long was fine, so its next restart is quick again.
 const STABLE_SECS: u64 = 10 * 60;
+/// A busy PC can make the server miss one check, so one means nothing.
+const FROZEN_MISSES: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -17,6 +19,10 @@ pub enum Event {
     ServerReady,
     /// The server has had plenty of time to start, and still doesn't answer.
     ServerSlow,
+    /// Whether a server that was fine still answers. float asks now and then.
+    ServerChecked {
+        answered: bool,
+    },
     /// The server stopped, or couldn't be started.
     ServerExited {
         ran_secs: u64,
@@ -42,6 +48,8 @@ pub enum Event {
 pub enum Action {
     StartServer,
     RetryServerIn(u32),
+    /// It has nothing to clean up. `ServerExited` follows.
+    KillServer,
     StartCast,
     /// Asks cast to stop, by closing its input.
     CloseCastInput,
@@ -69,6 +77,8 @@ enum Cast {
 
 pub struct Control {
     server: Server,
+    /// How many checks in a row the server has missed.
+    misses: u32,
     retry_secs: u32,
     cast: Cast,
     /// Why cast is off, if nobody asked for that. It isn't restarted by itself, because a
@@ -88,6 +98,7 @@ impl Control {
     pub fn new(locked: bool, paused: bool, cast_leftover: bool) -> Self {
         Self {
             server: Server::Starting,
+            misses: 0,
             retry_secs: FIRST_RETRY_SECS,
             cast: if cast_leftover {
                 Cast::Stopping { secs: 0 }
@@ -106,7 +117,16 @@ impl Control {
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
         let mut actions = Vec::new();
         match event {
-            Event::ServerReady => self.server = Server::Ready,
+            Event::ServerReady => {
+                self.server = Server::Ready;
+                self.misses = 0;
+            }
+            Event::ServerChecked { answered } => {
+                self.misses = if answered { 0 } else { self.misses + 1 };
+                if self.misses >= FROZEN_MISSES && self.server == Server::Ready {
+                    actions.push(Action::KillServer);
+                }
+            }
             Event::ServerSlow => {
                 if self.server == Server::Starting {
                     self.server = Server::Slow;
@@ -512,6 +532,29 @@ mod tests {
             control.handle(Event::ServerExited { ran_secs: 3600 }),
             [Action::RetryServerIn(5)]
         );
+    }
+
+    #[test]
+    fn a_frozen_server_is_restarted_and_cast_is_left_alone() {
+        const ANSWERED: Event = Event::ServerChecked { answered: true };
+        const MISSED: Event = Event::ServerChecked { answered: false };
+        let mut control = casting();
+        for event in [MISSED, MISSED, ANSWERED, MISSED, MISSED] {
+            assert_eq!(control.handle(event), []);
+        }
+        assert_eq!(control.look(), Look::Casting, "that could be a busy PC");
+        assert_eq!(control.handle(MISSED), [Action::KillServer]);
+        assert_eq!(
+            control.handle(Event::ServerExited { ran_secs: 3600 }),
+            [Action::RetryServerIn(5)]
+        );
+        assert_eq!(control.look(), Look::Problem);
+        // A late answer about the old one changes nothing.
+        assert_eq!(control.handle(MISSED), []);
+        assert_eq!(control.handle(Event::ServerRetryDue), [Action::StartServer]);
+        assert_eq!(control.handle(Event::ServerReady), []);
+        assert_eq!(control.look(), Look::Casting);
+        assert_eq!(control.handle(MISSED), [], "the count starts over");
     }
 
     #[test]

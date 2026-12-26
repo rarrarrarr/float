@@ -55,6 +55,8 @@ Its menu has:
   hours. The server keeps running, so its charts have no gaps.
 - **If the server crashes**, float restarts it, waiting longer each time, up to 5 minutes.
   Unlocking the PC or picking Cast now restarts it right away.
+- **If the server freezes**, float restarts it. It checks once a minute, and gives up on the
+  server after three misses in a row. The dashboard stays on the TV meanwhile.
 - **If the server doesn't answer** within 30 seconds, the icon says so. float keeps asking,
   and starts cast once it does.
 - **If cast exits by itself**, float leaves it off until you unlock the PC or pick Cast
