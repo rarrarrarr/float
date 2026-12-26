@@ -2,6 +2,7 @@
 //! the tests can cover all of it.
 
 use crate::icon::Look;
+use crate::status::{Tv, TvState};
 
 /// How long cast gets to stop. Killing it can leave the page on the TV.
 pub const CAST_STOP_SECS: u32 = 90;
@@ -26,6 +27,8 @@ pub enum Event {
         code: i32,
     },
     CastCantStart(String),
+    /// What cast says about each TV now. Empty if it hasn't said.
+    CastStatus(Vec<Tv>),
     /// Another second has passed while cast was stopping.
     StopTick,
     Locked,
@@ -71,6 +74,8 @@ pub struct Control {
     /// Why cast is off, if nobody asked for that. It isn't restarted by itself, because a
     /// fresh start ignores screed's quiet hours and could turn the TV on at night.
     cast_problem: Option<String>,
+    /// What the running cast last said about each TV.
+    tvs: Vec<Tv>,
     /// Cast was killed before it could take the page off the TV. The next cast replaces it.
     page_left: bool,
     locked: bool,
@@ -90,6 +95,7 @@ impl Control {
                 Cast::Off
             },
             cast_problem: None,
+            tvs: Vec::new(),
             page_left: false,
             locked,
             paused,
@@ -132,6 +138,7 @@ impl Control {
                 self.cast = Cast::Off;
                 self.cast_problem = Some(why);
             }
+            Event::CastStatus(tvs) => self.tvs = tvs,
             Event::StopTick => {
                 if let Cast::Stopping { secs } = &mut self.cast {
                     *secs += 1;
@@ -172,6 +179,7 @@ impl Control {
             } else if self.wants_cast() && self.server == Server::Ready {
                 self.cast = Cast::Running;
                 self.page_left = false;
+                self.tvs.clear();
                 actions.push(Action::StartCast);
             }
         }
@@ -214,6 +222,14 @@ impl Control {
         matches!(self.cast, Cast::Stopping { .. })
     }
 
+    pub fn is_casting(&self) -> bool {
+        self.cast == Cast::Running
+    }
+
+    pub fn tvs(&self) -> &[Tv] {
+        &self.tvs
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused
     }
@@ -228,9 +244,9 @@ impl Control {
         }
     }
 
-    pub fn cast_status(&self) -> &str {
-        match self.cast {
-            Cast::Running => "running",
+    pub fn cast_status(&self) -> String {
+        let status = match self.cast {
+            Cast::Running => return self.tv_status(),
             Cast::Stopping { .. } => "stopping",
             Cast::Off if self.page_left => "had to be killed, so the TV may still show the page",
             Cast::Off if self.paused => "paused",
@@ -239,6 +255,19 @@ impl Control {
                 Some(why) => why,
                 None => "waiting for the server",
             },
+        };
+        status.to_owned()
+    }
+
+    /// There's only room for one TV, so this picks the one that most needs a look.
+    fn tv_status(&self) -> String {
+        let find = |state| self.tvs.iter().find(|tv| tv.state == state);
+        match find(TvState::Failed).or_else(|| find(TvState::Waiting)) {
+            Some(tv) if self.tvs.len() > 1 => format!("{}: {}", tv.name, tv.text),
+            Some(tv) => tv.text.clone(),
+            None if self.tvs.is_empty() => "running, with no word on the TV yet".to_owned(),
+            None if self.tvs.len() > 1 => "on every TV".to_owned(),
+            None => "on the TV".to_owned(),
         }
     }
 
@@ -247,9 +276,14 @@ impl Control {
             self.server,
             Server::Slow | Server::Crashed | Server::PortInUse
         );
-        if server_problem || self.cast_problem.is_some() || self.page_left {
+        let running = self.cast == Cast::Running;
+        let tv_failed = running && self.tvs.iter().any(|tv| tv.state == TvState::Failed);
+        if server_problem || self.cast_problem.is_some() || self.page_left || tv_failed {
             Look::Problem
-        } else if self.cast == Cast::Running {
+        } else if running
+            && !self.tvs.is_empty()
+            && self.tvs.iter().all(|tv| tv.state == TvState::Casting)
+        {
             Look::Casting
         } else {
             Look::Idle
@@ -269,7 +303,23 @@ mod tests {
             [Action::StartCast],
             "cast starts once the server answers"
         );
+        assert_eq!(
+            control.look(),
+            Look::Idle,
+            "cast hasn't said it's on the TV"
+        );
+        control.handle(tvs(&[TvState::Casting]));
+        assert_eq!(control.look(), Look::Casting);
         control
+    }
+
+    fn tvs(states: &[TvState]) -> Event {
+        let tv = |(number, state): (usize, &TvState)| Tv {
+            name: format!("TV {number}"),
+            state: *state,
+            text: format!("{state:?}."),
+        };
+        Event::CastStatus(states.iter().enumerate().map(tv).collect())
     }
 
     const EXITED: Event = Event::CastExited { code: 0 };
@@ -348,7 +398,7 @@ mod tests {
             control.handle(Event::ServerRetryDue);
             assert_eq!(control.handle(Event::ServerReady), []);
             assert_eq!(control.handle(wake), [Action::StartCast]);
-            assert_eq!(control.look(), Look::Casting);
+            assert_eq!(control.look(), Look::Idle);
         }
     }
 
@@ -375,7 +425,40 @@ mod tests {
         assert_eq!(control.look(), Look::Problem);
         assert!(control.cast_status().contains("TV may still show"));
         assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
-        assert_eq!(control.look(), Look::Casting);
+        assert_eq!(control.look(), Look::Idle);
+    }
+
+    #[test]
+    fn the_icon_is_green_only_with_the_page_on_every_tv() {
+        use TvState::{Casting, Failed, Waiting};
+        let mut control = casting();
+        for (states, look, status) in [
+            (&[Casting][..], Look::Casting, "on the TV"),
+            (&[Waiting], Look::Idle, "Waiting."),
+            (&[Failed], Look::Problem, "Failed."),
+            (&[Casting, Casting], Look::Casting, "on every TV"),
+            (&[Casting, Waiting], Look::Idle, "TV 1: Waiting."),
+            (&[Waiting, Casting, Failed], Look::Problem, "TV 2: Failed."),
+            (&[], Look::Idle, "running, with no word on the TV yet"),
+        ] {
+            assert_eq!(control.handle(tvs(states)), []);
+            assert_eq!(control.look(), look, "{states:?}");
+            assert_eq!(control.cast_status(), status);
+        }
+    }
+
+    #[test]
+    fn what_cast_said_is_forgotten_once_it_stops() {
+        let mut control = casting();
+        control.handle(tvs(&[TvState::Failed]));
+        control.handle(Event::Locked);
+        assert_eq!(control.look(), Look::Idle);
+        assert_eq!(control.cast_status(), "stopping");
+        control.handle(EXITED);
+        assert_eq!(control.look(), Look::Idle);
+        control.handle(Event::Unlocked);
+        assert_eq!(control.look(), Look::Idle);
+        assert!(control.tvs().is_empty());
     }
 
     #[test]
@@ -386,10 +469,10 @@ mod tests {
         assert_eq!(control.look(), Look::Problem);
         assert!(control.server_status().contains("isn't answering"));
         assert_eq!(control.handle(Event::ServerReady), [Action::StartCast]);
-        assert_eq!(control.look(), Look::Casting);
+        assert_eq!(control.look(), Look::Idle);
         // A warning that was already on its way changes nothing.
         control.handle(Event::ServerSlow);
-        assert_eq!(control.look(), Look::Casting);
+        assert_eq!(control.look(), Look::Idle);
     }
 
     #[test]

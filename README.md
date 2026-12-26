@@ -4,36 +4,43 @@ A small Windows tray app that runs [screed](https://github.com/rarrarrarr/screed
 dashboard for TVs, with no terminals to keep open. While the PC is locked, it takes the
 dashboard off the TV.
 
-It uses about 1.5 MB of memory (its private working set, measured on Windows 11). Task
+It uses about 2 MB of memory (its private working set, measured on Windows 11). Task
 Manager shows screed's own two programs separately, as `bun.exe`.
 
 ## Setting it up
 
 You need [Rust](https://rustup.rs/), Bun, and a copy of screed that already works,
-with a `cast.toml` and a `cast` that has `--stop-with-stdin`.
+with a `cast.toml` and a `cast` that has `--stop-with-stdin` and writes
+`.cast/status.json`.
 
 1. Copy `float.example.conf` to `float.conf`, and fill in where Bun and screed are.
    Use `bun.exe` itself, not a shim.
-2. Run `cargo build --release`.
-3. Stop any copies of screed's `bun start` and `bun run cast`.
-4. Run `target\release\float.exe --install`.
+2. Stop any copies of screed's `bun start` and `bun run cast`.
+3. Run `cargo install-float`.
 
-That copies float and its settings to `%LOCALAPPDATA%\Programs\float`, starts it, and has
-Windows start it whenever you sign in. It needs no admin rights.
+That builds float, copies it and its settings to `%LOCALAPPDATA%\Programs\float`, starts
+it, and has Windows start it whenever you sign in. It needs no admin rights.
 
 - **To change a setting** after that, edit the `float.conf` in that folder, then quit float
   and start it again.
-- **To update float**, build it and run `--install` again. It has the running float quit
-  first, and keeps your settings.
+- **To update float**, run `cargo install-float` again. It has the running float
+  quit first, and keeps your settings.
 - **To stop it starting when you sign in**, run `float.exe --no-start-at-login`.
   `--start-at-login` turns that on again.
 - **To remove it**, do that, quit float, and delete the folder.
 
 ## The icon
 
-It's a small TV: green while cast is running, empty while it's off, and red with a "!" if
-something is wrong. Point at it to see why. Green doesn't always mean that the dashboard
-is on the TV, because cast waits if the TV is in use.
+It's a small TV. Point at it to see why it looks the way it does:
+
+- **Green:** the dashboard is on every TV, as far as cast can tell. A Chromecast doesn't
+  say whether its TV is on.
+- **Empty:** it isn't, but nothing is wrong. Casting is off or just starting, a TV is in
+  use, or it's screed's quiet hours.
+- **Red with a "!":** something is wrong. For example, cast can't find a Chromecast, or the
+  server has stopped.
+
+Its menu has:
 
 - **Open Glance** opens the dashboard in your browser.
 - **Cast now** resumes casting if it's paused, and otherwise restarts it.
@@ -60,7 +67,8 @@ is on the TV, because cast waits if the TV is in use.
   dashboard off the TV first. Ending the whole process tree kills cast too, which leaves
   the dashboard on the TV.
 
-float writes what it does to `float.log`, next to `float.conf`.
+float writes what it does to `float.log`, next to `float.conf`. The log can name your TVs
+and what's on them, so read it before sharing it.
 
 ## Working on it
 

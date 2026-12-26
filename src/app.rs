@@ -18,6 +18,7 @@ use crate::control::{Action, CAST_STOP_SECS, Control, Event};
 use crate::log;
 use crate::process::{Job, Program, SMALL_STACK};
 use crate::settings::Settings;
+use crate::status;
 use crate::tray::{Command, Tray};
 use crate::windows::{self, Message, Timer, Window};
 
@@ -29,6 +30,8 @@ pub const PAUSED_FILE: &str = "paused";
 const SIGN_OUT_TIME: Duration = Duration::from_millis(4500);
 /// The server usually answers within a second.
 const SERVER_SLOW_MS: u32 = 30_000;
+/// How often to read what cast says about the TVs. It looks at them every 10 seconds.
+const CHECK_CAST_MS: u32 = 2_000;
 
 pub struct App {
     window: Window,
@@ -121,6 +124,15 @@ impl App {
                 self.tray.add_again();
                 self.update();
             }
+            Message::CheckCast => {
+                // It may be from just before cast was told to stop.
+                if self.control.is_casting()
+                    && let Some(tvs) = self.read_status()
+                    && tvs != self.control.tvs()
+                {
+                    self.decide(Event::CastStatus(tvs));
+                }
+            }
             Message::SessionEnding => {
                 self.decide(Event::Quit);
                 if let Some(cast) = &self.cast {
@@ -164,6 +176,11 @@ impl App {
             self.window.set_timer(Timer::StopTick, 1000);
         } else {
             self.window.stop_timer(Timer::StopTick);
+        }
+        if self.control.is_casting() {
+            self.window.set_timer(Timer::CheckCast, CHECK_CAST_MS);
+        } else {
+            self.window.stop_timer(Timer::CheckCast);
         }
         if !self.tray.show(&self.control) {
             // Right after signing in, there may be no taskbar yet, or a busy one.
@@ -279,7 +296,15 @@ impl App {
             return Err(format!("this copy of screed has no {STOP_FLAG}").into());
         }
         let mut command = self.bun();
-        command.args([CAST, STOP_FLAG]);
+        command
+            .args([CAST, STOP_FLAG])
+            // Where it is anyway, unless screed's own settings move it.
+            .env(
+                "CAST_FOLDER",
+                self.settings.screed.join(status::CAST_FOLDER),
+            );
+        // A cast that was killed leaves its last status behind.
+        let _ = fs::remove_file(self.status_file());
         let cast = Program::start(&mut command, true)?;
         if let Err(error) = cast.remember(&self.cast_file) {
             log::write(&format!("Can't save which process is cast: {error}"));
@@ -289,6 +314,20 @@ impl App {
         self.watch_cast(&cast)?;
         self.cast = Some(cast);
         Ok(())
+    }
+
+    fn status_file(&self) -> PathBuf {
+        let folder = self.settings.screed.join(status::CAST_FOLDER);
+        folder.join(status::FILE_NAME)
+    }
+
+    /// Empty if cast hasn't said anything, and None if it can't be read right now.
+    fn read_status(&self) -> Option<Vec<status::Tv>> {
+        match fs::read_to_string(self.status_file()) {
+            Ok(json) => Some(status::parse(&json)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+            Err(_) => None,
+        }
     }
 
     fn watch_cast(&self, cast: &Program) -> io::Result<()> {

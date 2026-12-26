@@ -61,6 +61,7 @@ pub enum Message {
     ServerExited { run: usize, code: i32 },
     CastExited { run: usize, code: i32 },
     AddIcon,
+    CheckCast,
     SessionEnding,
 }
 
@@ -70,6 +71,7 @@ pub enum Timer {
     StopTick,
     AddIcon,
     ServerSlow,
+    CheckCast,
 }
 
 const ON_COMMAND: u32 = WM_APP;
@@ -167,6 +169,7 @@ fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
         WM_TIMER if wparam == Timer::StopTick as usize => Message::Event(Event::StopTick),
         WM_TIMER if wparam == Timer::AddIcon as usize => Message::AddIcon,
         WM_TIMER if wparam == Timer::ServerSlow as usize => Message::Event(Event::ServerSlow),
+        WM_TIMER if wparam == Timer::CheckCast as usize => Message::CheckCast,
         // This is how `taskkill` without /F asks.
         WM_CLOSE => Message::Command(Command::Quit),
         // With 0, something stopped the sign-out.

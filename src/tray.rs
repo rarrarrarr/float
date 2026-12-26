@@ -89,7 +89,8 @@ impl Tray {
         // Windows has room for 127 characters, and tray-icon doesn't check.
         let tooltip: String = format!("{server}\n{cast}").chars().take(120).collect();
         self.server.set_text(server);
-        self.cast.set_text(cast);
+        // One "&" would underline the next letter. An app or TV can have one in its name.
+        self.cast.set_text(cast.replace('&', "&&"));
         self.pause.set_text(if control.is_paused() {
             "Resume casting"
         } else {
