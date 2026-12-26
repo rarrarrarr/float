@@ -25,6 +25,8 @@ const CAST: &str = "src/cast/cast.ts";
 const STOP_FLAG: &str = "--stop-with-stdin";
 /// Windows gives up on programs that take longer than about 5 seconds to sign out.
 const SIGN_OUT_TIME: Duration = Duration::from_millis(4500);
+/// The server usually answers within a second.
+const SERVER_SLOW_MS: u32 = 30_000;
 
 pub struct App {
     window: Window,
@@ -89,9 +91,15 @@ impl App {
 
     pub fn handle(&mut self, message: Message) {
         match message {
-            Message::Event(event) => self.decide(event),
+            Message::Event(event) => {
+                if event == Event::ServerSlow {
+                    self.window.stop_timer(Timer::ServerSlow); // Once is enough.
+                }
+                self.decide(event);
+            }
             Message::Command(command) => self.obey(command),
             Message::ServerReady { run } if run == self.server_run => {
+                self.window.stop_timer(Timer::ServerSlow);
                 self.decide(Event::ServerReady);
             }
             Message::ServerExited { run, code } if run == self.server_run => {
@@ -246,11 +254,13 @@ impl App {
                     thread::sleep(Duration::from_millis(250));
                 }
             })?;
+        self.window.set_timer(Timer::ServerSlow, SERVER_SLOW_MS);
         Ok(())
     }
 
     fn server_is_gone(&mut self) {
         self.server_gone.store(true, Ordering::Relaxed);
+        self.window.stop_timer(Timer::ServerSlow);
         self.server_run += 1; // So that nothing more is heard from this one.
         if let Some(server) = self.server.take() {
             server.kill();

@@ -12,6 +12,8 @@ const STABLE_SECS: u64 = 10 * 60;
 pub enum Event {
     /// The server answers.
     ServerReady,
+    /// The server has had plenty of time to start, and still doesn't answer.
+    ServerSlow,
     /// The server stopped, or couldn't be started.
     ServerExited {
         ran_secs: u64,
@@ -46,6 +48,8 @@ pub enum Action {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Server {
     Starting,
+    /// Still starting, but it's taking too long.
+    Slow,
     Ready,
     Crashed,
     PortInUse,
@@ -73,6 +77,8 @@ pub struct Control {
     /// Why cast is off, if nobody asked for that. It isn't restarted by itself, because a
     /// fresh start ignores screed's quiet hours and could turn the TV on at night.
     cast_problem: Option<String>,
+    /// Cast was killed before it could take the page off the TV. The next cast replaces it.
+    page_left: bool,
     locked: bool,
     paused: bool,
     quitting: bool,
@@ -90,6 +96,7 @@ impl Control {
                 Cast::Off
             },
             cast_problem: None,
+            page_left: false,
             locked,
             paused,
             quitting: false,
@@ -100,6 +107,11 @@ impl Control {
         let mut actions = Vec::new();
         match event {
             Event::ServerReady => self.server = Server::Ready,
+            Event::ServerSlow => {
+                if self.server == Server::Starting {
+                    self.server = Server::Slow;
+                }
+            }
             Event::ServerExited { ran_secs } => {
                 self.server = Server::Crashed;
                 if ran_secs >= STABLE_SECS {
@@ -130,6 +142,7 @@ impl Control {
                 if let Cast::Stopping { secs } = &mut self.cast {
                     *secs += 1;
                     if *secs == CAST_STOP_SECS {
+                        self.page_left = true;
                         actions.push(Action::KillCast);
                     }
                 }
@@ -164,6 +177,7 @@ impl Control {
                 actions.push(Action::Exit);
             } else if self.wants_cast() && self.server == Server::Ready {
                 self.cast = Cast::Running;
+                self.page_left = false;
                 actions.push(Action::StartCast);
             }
         }
@@ -196,7 +210,8 @@ impl Control {
     /// Someone is here, so it's worth another go at whatever failed.
     fn try_again(&mut self, actions: &mut Vec<Action>) {
         self.cast_problem = None;
-        if self.server == Server::PortInUse && !self.quitting {
+        if matches!(self.server, Server::Crashed | Server::PortInUse) && !self.quitting {
+            self.retry_secs = FIRST_RETRY_SECS;
             self.start_server(actions);
         }
     }
@@ -212,6 +227,7 @@ impl Control {
     pub fn server_status(&self) -> &'static str {
         match self.server {
             Server::Starting => "starting",
+            Server::Slow => "started, but isn't answering",
             Server::Ready => "running",
             Server::Crashed => "stopped, will try again",
             Server::PortInUse => "its port is already in use",
@@ -222,6 +238,7 @@ impl Control {
         match self.cast {
             Cast::Running => "running",
             Cast::Stopping { .. } => "stopping",
+            Cast::Off if self.page_left => "had to be killed, so the TV may still show the page",
             Cast::Off if self.paused => "paused",
             Cast::Off if self.locked => "off while locked",
             Cast::Off => match &self.cast_problem {
@@ -232,8 +249,11 @@ impl Control {
     }
 
     pub fn look(&self) -> Look {
-        if matches!(self.server, Server::Crashed | Server::PortInUse) || self.cast_problem.is_some()
-        {
+        let server_problem = matches!(
+            self.server,
+            Server::Slow | Server::Crashed | Server::PortInUse
+        );
+        if server_problem || self.cast_problem.is_some() || self.page_left {
             Look::Problem
         } else if self.cast == Cast::Running {
             Look::Casting
@@ -348,6 +368,54 @@ mod tests {
         assert_eq!(control.handle(Event::StopTick), [Action::KillCast]);
         assert_eq!(control.handle(Event::StopTick), []);
         assert!(control.is_stopping_cast(), "until it has really exited");
+    }
+
+    #[test]
+    fn a_killed_cast_is_a_problem_until_the_next_one() {
+        let mut control = casting();
+        control.handle(Event::Locked);
+        for _ in 0..CAST_STOP_SECS {
+            control.handle(Event::StopTick);
+        }
+        control.handle(Event::CastExited { code: 1 });
+        assert_eq!(control.look(), Look::Problem);
+        assert!(control.cast_status().contains("TV may still show"));
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
+        assert_eq!(control.look(), Look::Casting);
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_is_a_problem_until_it_does() {
+        let mut control = Control::new(false, false, false);
+        assert_eq!(control.look(), Look::Idle);
+        assert_eq!(control.handle(Event::ServerSlow), []);
+        assert_eq!(control.look(), Look::Problem);
+        assert!(control.server_status().contains("isn't answering"));
+        assert_eq!(control.handle(Event::ServerReady), [Action::StartCast]);
+        assert_eq!(control.look(), Look::Casting);
+        // A warning that was already on its way changes nothing.
+        control.handle(Event::ServerSlow);
+        assert_eq!(control.look(), Look::Casting);
+    }
+
+    #[test]
+    fn someone_being_here_retries_a_crashed_server_at_once() {
+        for wake in [Event::Unlocked, Event::CastNow] {
+            let mut control = Control::new(false, false, false);
+            for _ in 0..5 {
+                control.handle(Event::ServerExited { ran_secs: 1 });
+                control.handle(Event::ServerRetryDue);
+            }
+            control.handle(Event::ServerExited { ran_secs: 1 });
+            assert_eq!(control.handle(wake), [Action::StartServer]);
+            // The old timer may still go off, but it's already starting.
+            assert_eq!(control.handle(Event::ServerRetryDue), []);
+            assert_eq!(
+                control.handle(Event::ServerExited { ran_secs: 1 }),
+                [Action::RetryServerIn(5)],
+                "the waits start over"
+            );
+        }
     }
 
     #[test]

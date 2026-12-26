@@ -23,6 +23,11 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Has its own `main`, because it also plays the programs that float runs.
+[[test]]
+name = "programs"
+harness = false
+
 [profile.release]
 opt-level = "s"
 lto = true

@@ -64,6 +64,7 @@ pub enum Timer {
     RetryServer = 1,
     StopTick,
     AddIcon,
+    ServerSlow,
 }
 
 const ON_COMMAND: u32 = WM_APP;
@@ -146,6 +147,7 @@ fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
         WM_TIMER if wparam == Timer::RetryServer as usize => Message::Event(Event::ServerRetryDue),
         WM_TIMER if wparam == Timer::StopTick as usize => Message::Event(Event::StopTick),
         WM_TIMER if wparam == Timer::AddIcon as usize => Message::AddIcon,
+        WM_TIMER if wparam == Timer::ServerSlow as usize => Message::Event(Event::ServerSlow),
         // This is how `taskkill` without /F asks.
         WM_CLOSE => Message::Command(Command::Quit),
         // With 0, something stopped the sign-out.
@@ -256,19 +258,30 @@ pub fn is_locked() -> bool {
             &mut data,
             &mut size,
         );
-        if ok == 0 || data.is_null() {
+        if ok == 0 {
             return false;
         }
-        let info = data.cast::<WTSINFOEXW>().read_unaligned();
+        let locked = data.cast::<WTSINFOEXW>().as_ref().is_some_and(|info| {
+            info.Level == 1
+                && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+        });
         WTSFreeMemory(data.cast());
-        info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+        locked
     }
 }
 
 /// None if another float is running. Keep the result for as long as this one runs.
 pub fn only_one() -> Option<OwnedHandle> {
+    let mut name = r"Local\float-tray-app".to_owned();
+    // So that the tests can run next to the real one. Not in release builds, because two
+    // floats would fight over the TV.
+    if cfg!(debug_assertions)
+        && let Ok(test) = std::env::var("FLOAT_TEST")
+    {
+        name = format!("{name}-{test}");
+    }
     unsafe {
-        let mutex = CreateMutexW(null(), 0, w!(r"Local\float-tray-app"));
+        let mutex = CreateMutexW(null(), 0, wide(&name).as_ptr());
         let exists = GetLastError() == ERROR_ALREADY_EXISTS;
         if mutex.is_null() {
             return None;

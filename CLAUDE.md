@@ -51,8 +51,9 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
   on every pull request, where lint warnings fail too, and scans the code with CodeQL.
 - `cargo build --release` fails while float is running from `target\release`. Quit it
   from its menu first, and never kill the user's copy.
-- To try it without the TV, put a copy of `float.exe` in a temporary folder, with a
-  `float.conf` that has another `port` and a toy `screed` folder. The toy needs a
-  `src/server/server.ts` that answers on `PORT`, and a `src/cast/cast.ts` that handles
-  `--stop-with-stdin`. Only one float can run at a time.
+- `tests/programs.rs` runs the real `float.exe` with toy programs, which the test program
+  plays itself. Add a test there for anything about starting, stopping or killing. Wait for
+  something to happen, never for a length of time, because GitHub's PCs are slow.
+- Those tests can run next to the user's float, because each has its own folder, port and
+  `FLOAT_TEST`, and sends messages only to a process it started. Keep it that way.
 - `float.log` shows each event and what float did about it.
