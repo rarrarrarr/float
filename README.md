@@ -4,7 +4,7 @@ A small Windows tray app that runs [screed](https://github.com/rarrarrarr/screed
 dashboard for TVs, with no terminals to keep open. While the PC is locked, it takes the
 dashboard off the TV.
 
-It uses about 1.5 MB of memory (its private working set, measured on Windows 11). Task
+It uses about 2 MB of memory (its private working set, measured on Windows 11). Task
 Manager shows screed's own two programs separately, as `bun.exe`.
 
 ## Setting it up
