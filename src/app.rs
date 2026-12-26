@@ -23,6 +23,8 @@ use crate::windows::{self, Message, Timer, Window};
 
 const CAST: &str = "src/cast/cast.ts";
 const STOP_FLAG: &str = "--stop-with-stdin";
+/// Exists while casting is paused, so that restarting float doesn't resume it.
+pub const PAUSED_FILE: &str = "paused";
 /// Windows gives up on programs that take longer than about 5 seconds to sign out.
 const SIGN_OUT_TIME: Duration = Duration::from_millis(4500);
 /// The server usually answers within a second.
@@ -31,7 +33,6 @@ const SERVER_SLOW_MS: u32 = 30_000;
 pub struct App {
     window: Window,
     settings: Settings,
-    /// Exists while casting is paused, so that restarting float doesn't resume it.
     paused_file: PathBuf,
     /// Says which process is cast, in case float is killed and started again while that
     /// one is still taking the page off the TV.
@@ -51,7 +52,7 @@ pub struct App {
 
 impl App {
     pub fn new(window: Window, settings: Settings, folder: &Path) -> Result<Self, Box<dyn Error>> {
-        let paused_file = folder.join("paused");
+        let paused_file = folder.join(PAUSED_FILE);
         let cast_file = folder.join("cast.pid");
         let cast = Program::recall(&cast_file);
         let control = Control::new(windows::is_locked(), paused_file.exists(), cast.is_some());

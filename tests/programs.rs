@@ -14,18 +14,20 @@ use std::process::{self, Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{HWND, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_APP, WM_ENDSESSION,
-    WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_APP, WM_ENDSESSION, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
+use windows_sys::core::w;
 
 type Test = (&'static str, fn(&mut Float));
 
-const TESTS: [Test; 9] = [
+const TESTS: [Test; 10] = [
+    ("install and update", install_and_update),
     ("lock, unlock and quit", lock_unlock_and_quit),
     ("pause and cast now", pause_and_cast_now),
     ("float is killed", float_is_killed),
@@ -199,6 +201,56 @@ fn signing_out(float: &mut Float) {
     float.wait_until_nothing_is_left();
 }
 
+fn install_and_update(float: &mut Float) {
+    const INSTALLED: &str = r"Programs\float\float.exe";
+    let settings = float.folder.join(r"Programs\float\float.conf");
+    // No pipes for its output: the float that it starts would keep them open.
+    let install = |float: &Float, path: &str| float.program(path).arg("--install").status();
+
+    // With nothing to install from, the float that's running is left alone.
+    float.start();
+    float.wait_for_page(true);
+    let conf = float.folder.join("float.conf");
+    let original = fs::read_to_string(&conf).unwrap();
+    fs::write(&conf, "bun = nowhere\nscreed = nowhere").unwrap();
+    assert!(!install(float, "float.exe").unwrap().success());
+    assert!(float.page_is_on() && float.login_entry().is_empty());
+    fs::write(&conf, original).unwrap();
+
+    // The first time, it takes over from the one in the build folder.
+    assert!(install(float, "float.exe").unwrap().success());
+    float.wait_for_exit();
+    wait_until("the installed float runs", || float.window().is_some());
+    float.unlock();
+    wait_until("there's a new cast", || {
+        float.toy_lines("page on").len() == 2
+    });
+    assert!(float.login_entry().contains(INSTALLED));
+
+    // An update keeps the settings, and doesn't turn starting at login on again.
+    let kept = fs::read_to_string(&settings).unwrap() + "# mine\n";
+    fs::write(&settings, &kept).unwrap();
+    let off = float.program(INSTALLED).arg("--no-start-at-login").status();
+    assert!(off.unwrap().success());
+    let old = float.id().unwrap();
+    assert!(install(float, "float.exe").unwrap().success());
+    assert!(!is_running(old));
+    wait_until("the new float runs", || float.window().is_some());
+    float.unlock();
+    wait_until("there's a new cast", || {
+        float.toy_lines("page on").len() == 3
+    });
+    assert_eq!(fs::read_to_string(&settings).unwrap(), kept);
+    assert!(float.login_entry().is_empty());
+    float.check_one_cast_at_a_time();
+
+    // It can't replace itself.
+    assert!(!install(float, INSTALLED).unwrap().success());
+    float.choose(QUIT);
+    wait_until("float has quit", || float.window().is_none());
+    float.wait_until_nothing_is_left();
+}
+
 // These have to match `Command` in tray.rs, and `Timer` and `ON_COMMAND` in windows.rs.
 const CAST_NOW: usize = 1;
 const PAUSE: usize = 2;
@@ -252,12 +304,30 @@ impl Float {
     }
 
     fn start_without_unlocking(&mut self) {
-        let float = Command::new(self.folder.join("float.exe"))
-            .env("FLOAT_TEST", self.folder.file_name().unwrap())
-            .spawn()
-            .unwrap();
-        self.running = Some(float);
+        self.running = Some(self.program("float.exe").spawn().unwrap());
         wait_until("float has a window", || self.window().is_some());
+    }
+
+    /// A float that keeps away from the real one's window, login entry and folder.
+    fn program(&self, path: &str) -> Command {
+        let mut command = Command::new(self.folder.join(path));
+        command
+            .env("FLOAT_TEST", self.name())
+            .env("LOCALAPPDATA", &self.folder);
+        command
+    }
+
+    fn name(&self) -> &str {
+        self.folder.file_name().unwrap().to_str().unwrap()
+    }
+
+    /// What Windows would start at login, if this were the real float.
+    fn login_entry(&self) -> String {
+        let key = format!(r"HKCU\Software\{}", self.name());
+        let mut query = Command::new("reg");
+        query.args(["query", &key, "/v", "float"]);
+        let output = query.output().unwrap().stdout;
+        String::from_utf8_lossy(&output).trim().to_owned()
     }
 
     fn kill(&mut self) {
@@ -271,31 +341,19 @@ impl Float {
         wait_until("float has quit", || float.try_wait().unwrap().is_some());
     }
 
-    /// Only a window of this float, and never one of the float you use.
+    /// Only a window of this float, and never one of the float you use: a test's window has
+    /// the test's name.
     fn window(&self) -> Option<HWND> {
-        struct Search {
-            process: u32,
-            found: Option<HWND>,
-        }
-        unsafe extern "system" fn look(window: HWND, search: LPARAM) -> i32 {
-            let search = unsafe { &mut *(search as *mut Search) };
-            let (mut process, mut class) = (0, [0; 16]);
-            let length = unsafe {
-                GetWindowThreadProcessId(window, &mut process);
-                GetClassNameW(window, class.as_mut_ptr(), class.len() as i32)
-            };
-            let class = String::from_utf16_lossy(&class[..length as usize]);
-            if process == search.process && class == "float" {
-                search.found = Some(window);
-            }
-            i32::from(search.found.is_none()) // Whether to go on.
-        }
-        let mut search = Search {
-            process: self.running.as_ref()?.id(),
-            found: None,
-        };
-        unsafe { EnumWindows(Some(look), &raw mut search as LPARAM) };
-        search.found
+        let name: Vec<u16> = self.name().encode_utf16().chain([0]).collect();
+        let window = unsafe { FindWindowW(w!("float"), name.as_ptr()) };
+        (!window.is_null()).then_some(window)
+    }
+
+    /// The process that has the window.
+    fn id(&self) -> Option<u32> {
+        let mut id = 0;
+        unsafe { GetWindowThreadProcessId(self.window()?, &mut id) };
+        (id != 0).then_some(id)
     }
 
     fn post(&self, message: u32, wparam: usize, lparam: isize) {
@@ -398,6 +456,18 @@ impl Drop for Float {
             let _ = float.kill();
             let _ = float.wait();
         }
+        // One that the installer started.
+        if let Some(id) = self.id() {
+            unsafe {
+                let process = OpenProcess(PROCESS_TERMINATE, 0, id);
+                if !process.is_null() {
+                    let process = OwnedHandle::from_raw_handle(process);
+                    TerminateProcess(process.as_raw_handle(), 1);
+                }
+            }
+        }
+        let key = format!(r"HKCU\Software\{}", self.name());
+        let _ = Command::new("reg").args(["delete", &key, "/f"]).output();
         let _ = fs::remove_file(self.screed().join("cast-cannot-stop"));
         // Cast may need a moment to leave the folder.
         for _ in 0..100 {

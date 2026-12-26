@@ -1,5 +1,7 @@
 //! Reads float.conf, which has a `name = value` on each line.
 
+use std::error::Error;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = "float.conf";
@@ -13,15 +15,31 @@ pub struct Settings {
 
 /// The settings file in the program's folder, or the nearest folder above it. So a build
 /// in `target\release` finds the one at the top of the project.
-pub fn find(program: &Path) -> Option<PathBuf> {
+pub fn find(program: &Path) -> Result<PathBuf, String> {
     program
         .ancestors()
         .skip(1)
         .map(|folder| folder.join(FILE_NAME))
         .find(|file| file.is_file())
+        .ok_or_else(|| {
+            format!("There's no {FILE_NAME} next to float or in a folder above it. See README.md.")
+        })
 }
 
-pub fn parse(text: &str) -> Result<Settings, String> {
+/// Reads the file, and checks that Bun and screed are where it says.
+pub fn load(file: &Path) -> Result<Settings, Box<dyn Error>> {
+    let settings = parse(&fs::read_to_string(file)?)
+        .map_err(|error| format!("Can't use {}: {error}", file.display()))?;
+    for path in [&settings.bun, &settings.screed] {
+        if !path.exists() {
+            let (file, path) = (file.display(), path.display());
+            return Err(format!("{file} says {path}, which isn't there.").into());
+        }
+    }
+    Ok(settings)
+}
+
+fn parse(text: &str) -> Result<Settings, String> {
     let (mut bun, mut screed, mut port) = (None, None, 4321);
     // Notepad may put a byte order mark at the start.
     for line in text.trim_start_matches('\u{feff}').lines() {

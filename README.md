@@ -16,12 +16,18 @@ with a `cast.toml` and a `cast` that has `--stop-with-stdin`.
    Use `bun.exe` itself, not a shim.
 2. Run `cargo build --release`.
 3. Stop any copies of screed's `bun start` and `bun run cast`.
-4. Run `target\release\float.exe`.
+4. Run `target\release\float.exe --install`.
 
-To start it whenever you sign in, run `target\release\float.exe --start-at-login` once.
-`--no-start-at-login` undoes that. Neither needs admin rights.
+That copies float and its settings to `%LOCALAPPDATA%\Programs\float`, starts it, and has
+Windows start it whenever you sign in. It needs no admin rights.
 
-float looks for `float.conf` in its own folder, then in each folder above it.
+- **To change a setting** after that, edit the `float.conf` in that folder, then quit float
+  and start it again.
+- **To update float**, build it and run `--install` again. It has the running float quit
+  first, and keeps your settings.
+- **To stop it starting when you sign in**, run `float.exe --no-start-at-login`.
+  `--start-at-login` turns that on again.
+- **To remove it**, do that, quit float, and delete the folder.
 
 ## The icon
 
@@ -62,5 +68,5 @@ Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`. Some of the test
 float itself with toy programs in place of screed's, so its icons show up in the taskbar
 for a few seconds. They don't touch the TV, or the float you're using.
 
-Quit float before building a release, because Windows won't replace a program that's
-running.
+You can also run `target\release\float.exe` without installing it, after quitting the one
+that's running. It looks for `float.conf` in its own folder, then in each folder above it.
