@@ -2,7 +2,10 @@
 
 use std::error::Error;
 use std::fs;
+use std::net::{AddrParseError, IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+
+use crate::tv;
 
 pub const FILE_NAME: &str = "float.conf";
 
@@ -11,6 +14,8 @@ pub struct Settings {
     pub bun: PathBuf,
     pub screed: PathBuf,
     pub port: u16,
+    /// The TV to turn off when the PC is locked, if any.
+    pub samsung_tv: Option<SocketAddr>,
 }
 
 /// The settings file in the program's folder, or the nearest folder above it. So a build
@@ -40,7 +45,7 @@ pub fn load(file: &Path) -> Result<Settings, Box<dyn Error>> {
 }
 
 fn parse(text: &str) -> Result<Settings, String> {
-    let (mut bun, mut screed, mut port) = (None, None, 4321);
+    let (mut bun, mut screed, mut port, mut samsung_tv) = (None, None, 4321, None);
     // Notepad may put a byte order mark at the start.
     for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
@@ -61,6 +66,15 @@ fn parse(text: &str) -> Result<Settings, String> {
                     .filter(|port| *port != 0)
                     .ok_or_else(|| format!("This isn't a port: {value}"))?;
             }
+            "samsung-tv" => {
+                // With a port, it's a test's made-up TV.
+                let address = value.parse().or_else(|_| {
+                    let address = value.parse::<IpAddr>()?;
+                    Ok::<_, AddrParseError>(SocketAddr::new(address, tv::PORT))
+                });
+                samsung_tv =
+                    Some(address.map_err(|_| format!("This isn't an IP address: {value}"))?);
+            }
             other => return Err(format!("There's no setting named \"{other}\".")),
         }
     }
@@ -68,6 +82,7 @@ fn parse(text: &str) -> Result<Settings, String> {
         bun: bun.ok_or("\"bun\" is missing.")?,
         screed: screed.ok_or("\"screed\" is missing.")?,
         port,
+        samsung_tv,
     })
 }
 
@@ -81,6 +96,21 @@ mod tests {
         assert_eq!(settings.bun, Path::new(r"C:\path\to\bun.exe"));
         assert_eq!(settings.screed, Path::new(r"C:\path\to\screed"));
         assert_eq!(settings.port, 4321);
+        assert_eq!(settings.samsung_tv, None);
+    }
+
+    #[test]
+    fn reads_the_address_of_a_tv() {
+        let tv = |value: &str| parse(&format!("bun = a\nscreed = b\nsamsung-tv = {value}"));
+        for (value, expected) in [
+            ("192.0.2.10", "192.0.2.10:55000"),
+            ("127.0.0.1:5000", "127.0.0.1:5000"),
+        ] {
+            let expected = expected.parse().unwrap();
+            assert_eq!(tv(value).unwrap().samsung_tv, Some(expected));
+        }
+        assert!(tv("Office TV").unwrap_err().contains("Office TV"));
+        assert!(tv("").is_err());
     }
 
     #[test]

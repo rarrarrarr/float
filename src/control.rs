@@ -54,6 +54,7 @@ pub enum Action {
     /// Asks cast to stop, by closing its input.
     CloseCastInput,
     KillCast,
+    TurnOffTv,
     SavePaused(bool),
     Exit,
 }
@@ -88,6 +89,8 @@ pub struct Control {
     tvs: Vec<Tv>,
     /// Cast was killed before it could take the page off the TV. The next cast replaces it.
     page_left: bool,
+    /// Whether float knows a TV that it can turn off.
+    can_turn_off_tv: bool,
     locked: bool,
     paused: bool,
     quitting: bool,
@@ -108,10 +111,17 @@ impl Control {
             cast_problem: None,
             tvs: Vec::new(),
             page_left: false,
+            can_turn_off_tv: false,
             locked,
             paused,
             quitting: false,
         }
+    }
+
+    /// Turns the TV off once the page is off it, if that's because the PC was locked.
+    pub fn turning_off_tv(mut self, can: bool) -> Self {
+        self.can_turn_off_tv = can;
+        self
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
@@ -151,6 +161,9 @@ impl Control {
             Event::CastExited { code } => {
                 if self.cast == Cast::Running {
                     self.cast_problem = Some(format!("stopped by itself (exit code {code})"));
+                }
+                if self.is_stopping_cast() && self.should_turn_off_tv() {
+                    actions.push(Action::TurnOffTv);
                 }
                 self.cast = Cast::Off;
             }
@@ -208,6 +221,16 @@ impl Control {
 
     fn wants_cast(&self) -> bool {
         !self.locked && !self.paused && !self.quitting && self.cast_problem.is_none()
+    }
+
+    /// Not if the page wasn't up, because someone may be watching something else. cast's
+    /// last word from before it was told to stop is still here.
+    fn should_turn_off_tv(&self) -> bool {
+        self.can_turn_off_tv && self.locked && !self.paused && !self.quitting && self.page_is_up()
+    }
+
+    fn page_is_up(&self) -> bool {
+        !self.tvs.is_empty() && self.tvs.iter().all(|tv| tv.state == TvState::Casting)
     }
 
     fn start_server(&mut self, actions: &mut Vec<Action>) {
@@ -300,10 +323,7 @@ impl Control {
         let tv_failed = running && self.tvs.iter().any(|tv| tv.state == TvState::Failed);
         if server_problem || self.cast_problem.is_some() || self.page_left || tv_failed {
             Look::Problem
-        } else if running
-            && !self.tvs.is_empty()
-            && self.tvs.iter().all(|tv| tv.state == TvState::Casting)
-        {
+        } else if running && self.page_is_up() {
             Look::Casting
         } else {
             Look::Idle
@@ -369,6 +389,47 @@ mod tests {
         control.handle(Event::Unlocked);
         assert_eq!(control.handle(Event::Locked), []);
         assert_eq!(control.handle(EXITED), []);
+    }
+
+    #[test]
+    fn locking_turns_the_tv_off_once_the_page_is_off_it() {
+        let mut control = casting().turning_off_tv(true);
+        assert_eq!(control.handle(Event::Locked), [Action::CloseCastInput]);
+        assert_eq!(control.handle(EXITED), [Action::TurnOffTv]);
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
+    }
+
+    #[test]
+    fn the_tv_stays_on_if_the_page_was_not_up() {
+        use TvState::{Casting, Failed, Waiting};
+        for states in [&[][..], &[Waiting], &[Failed], &[Casting, Waiting]] {
+            let mut control = casting().turning_off_tv(true);
+            control.handle(tvs(states));
+            control.handle(Event::Locked);
+            assert_eq!(control.handle(EXITED), [], "{states:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_lock_turns_the_tv_off() {
+        for (events, expected) in [
+            (&[Event::TogglePause][..], &[][..]),
+            (&[Event::TogglePause, Event::Locked], &[]),
+            (&[Event::Quit], &[Action::Exit]),
+            (&[Event::Locked, Event::Quit], &[Action::Exit]),
+            (&[Event::CastNow], &[Action::StartCast]),
+            (&[Event::Locked, Event::Unlocked], &[Action::StartCast]),
+            (&[Event::CastNow, Event::Locked], &[Action::TurnOffTv]),
+        ] {
+            let mut control = casting().turning_off_tv(true);
+            for event in events {
+                control.handle(event.clone());
+            }
+            assert_eq!(control.handle(EXITED), expected, "{events:?}");
+        }
+        let mut control = casting().turning_off_tv(true);
+        assert_eq!(control.handle(EXITED), [], "it stopped by itself");
+        assert_eq!(control.handle(Event::Locked), []);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::process::{Job, Program, SMALL_STACK};
 use crate::settings::Settings;
 use crate::status;
 use crate::tray::{Command, Tray};
+use crate::tv;
 use crate::windows::{self, Message, Timer, Window};
 
 const CAST: &str = "src/cast/cast.ts";
@@ -53,6 +54,8 @@ pub struct App {
     server_gone: Arc<AtomicBool>,
     cast: Option<Program>,
     cast_run: usize,
+    /// Set once the TV is wanted again, in case it's still about to be turned off.
+    tv_wanted: Arc<AtomicBool>,
 }
 
 impl App {
@@ -60,7 +63,8 @@ impl App {
         let paused_file = folder.join(PAUSED_FILE);
         let cast_file = folder.join("cast.pid");
         let cast = Program::recall(&cast_file);
-        let control = Control::new(windows::is_locked(), paused_file.exists(), cast.is_some());
+        let control = Control::new(windows::is_locked(), paused_file.exists(), cast.is_some())
+            .turning_off_tv(settings.samsung_tv.is_some());
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if let Some(command) = Command::from_id(event.id().as_ref()) {
                 window.post_command(command);
@@ -80,6 +84,7 @@ impl App {
             server_gone: Arc::default(),
             cast,
             cast_run: 0,
+            tv_wanted: Arc::default(),
         })
     }
 
@@ -212,6 +217,7 @@ impl App {
                 }
             }
             Action::StartCast => {
+                self.tv_wanted.store(true, Ordering::Relaxed);
                 if let Err(error) = self.start_cast() {
                     self.decide(Event::CastCantStart(error.to_string()));
                 }
@@ -227,6 +233,7 @@ impl App {
                     cast.kill();
                 }
             }
+            Action::TurnOffTv => self.turn_off_tv(),
             Action::SavePaused(paused) => {
                 let saved = if paused {
                     fs::write(&self.paused_file, "")
@@ -348,6 +355,24 @@ impl App {
         self.watch_cast(&cast)?;
         self.cast = Some(cast);
         Ok(())
+    }
+
+    /// On another thread, because the TV may have to ask someone first.
+    fn turn_off_tv(&mut self) {
+        let Some(address) = self.settings.samsung_tv else {
+            return;
+        };
+        self.tv_wanted = Arc::default();
+        let wanted = self.tv_wanted.clone();
+        let turning_off = thread::Builder::new()
+            .stack_size(SMALL_STACK)
+            .spawn(move || match tv::turn_off(address, &wanted) {
+                Ok(()) => log::write("Turned the TV off."),
+                Err(error) => log::write(&format!("Didn't turn the TV off: {error}")),
+            });
+        if let Err(error) = turning_off {
+            log::write(&format!("Can't turn the TV off: {error}"));
+        }
     }
 
     fn status_file(&self) -> PathBuf {

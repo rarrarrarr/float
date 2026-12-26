@@ -29,7 +29,7 @@ use windows_sys::core::w;
 
 type Test = (&'static str, fn(&mut Float));
 
-const TESTS: [Test; 13] = [
+const TESTS: [Test; 15] = [
     ("icon and version details", icon_and_version_details),
     ("install and update", install_and_update),
     ("lock, unlock and quit", lock_unlock_and_quit),
@@ -42,6 +42,8 @@ const TESTS: [Test; 13] = [
     ("cast exits by itself", cast_exits_by_itself),
     ("cast never stops", cast_never_stops),
     ("cast says how the TV is", cast_says_how_the_tv_is),
+    ("locking turns the TV off", locking_turns_the_tv_off),
+    ("the TV asks for too long", the_tv_asks_for_too_long),
     ("signing out", signing_out),
 ];
 
@@ -251,6 +253,72 @@ fn cast_says_how_the_tv_is(float: &mut Float) {
     float.wait_for_log("state: Casting", 2);
 }
 
+fn locking_turns_the_tv_off(float: &mut Float) {
+    let tv = float.add_tv();
+    float.start();
+    // Someone is watching something else, so it's left alone.
+    float.wait_for_log("state: Casting", 1);
+    float.write_status("waiting", "Showing YouTube.");
+    float.wait_for_log("state: Waiting", 1);
+    float.lock();
+    float.wait_for_page(false);
+    float.unlock();
+    float.wait_for_log("state: Casting", 2);
+
+    float.lock();
+    let mut stream = answer_float(&tv);
+    assert!(!float.page_is_on(), "the page should go first");
+    assert_eq!(float.log().matches("TurnOffTv").count(), 1);
+    say_as_tv(&mut stream, &[10, 0, 2, 0, 0, 0]); // It's asking someone.
+    say_as_tv(&mut stream, &[0x64, 0, 1, 0]);
+    // KEY_POWEROFF.
+    let press = b"\0\0\0\x15\0\0\0\0\x10\0S0VZX1BPV0VST0ZG";
+    let mut request = [0; 26];
+    stream.read_exact(&mut request).unwrap();
+    assert_eq!(&request, press);
+    say_as_tv(&mut stream, &[0, 0, 0, 0]);
+    float.wait_for_log("Turned the TV off.", 1);
+}
+
+fn the_tv_asks_for_too_long(float: &mut Float) {
+    let tv = float.add_tv();
+    float.start();
+    float.wait_for_log("state: Casting", 1);
+    float.lock();
+    let mut stream = answer_float(&tv);
+    float.unlock();
+    float.wait_for_log("StartCast", 2);
+    say_as_tv(&mut stream, &[0x64, 0, 1, 0]);
+    float.wait_for_log("Didn't turn the TV off: it's wanted again", 1);
+    // It hung up without pressing anything.
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+}
+
+/// Plays the TV up to where it has to say whether float is allowed.
+fn answer_float(tv: &TcpListener) -> TcpStream {
+    let mut stream = None;
+    wait_until("float calls the TV", || {
+        stream = tv.accept().ok();
+        stream.is_some()
+    });
+    let mut stream = stream.unwrap().0;
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    // Three texts: the address 127.0.0.1, and float's name twice.
+    let hello = b"\0\0\0\x24\0\x64\0\x0c\0MTI3LjAuMC4x\x08\0ZmxvYXQ=\x08\0ZmxvYXQ=";
+    let mut request = [0; 41];
+    stream.read_exact(&mut request).unwrap();
+    assert_eq!(&request, hello);
+    stream
+}
+
+fn say_as_tv(stream: &mut TcpStream, answer: &[u8]) {
+    let start = [0, 0, 0, answer.len() as u8, 0];
+    stream.write_all(&[&start, answer].concat()).unwrap();
+}
+
 fn signing_out(float: &mut Float) {
     float.start();
     float.wait_for_page(true);
@@ -353,6 +421,17 @@ impl Float {
             port,
             running: None,
         }
+    }
+
+    /// Tells float about a made-up TV. Whoever calls this plays it.
+    fn add_tv(&self) -> TcpListener {
+        let tv = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        tv.set_nonblocking(true).unwrap();
+        let conf = self.folder.join("float.conf");
+        let settings = fs::read_to_string(&conf).unwrap();
+        let address = tv.local_addr().unwrap();
+        fs::write(conf, format!("{settings}samsung-tv = {address}\n")).unwrap();
+        tv
     }
 
     fn screed(&self) -> PathBuf {

@@ -2,7 +2,7 @@
 
 A small Windows tray app that runs [screed](https://github.com/rarrarrarr/screed), a
 dashboard for TVs, with no terminals to keep open. While the PC is locked, it takes the
-dashboard off the TV.
+dashboard off the TV. It can turn some Samsung TVs off then too.
 
 It uses about 2 MB of memory (its private working set, measured on Windows 11). Task
 Manager shows screed's own two programs separately, as `bun.exe`.
@@ -29,6 +29,25 @@ it, and has Windows start it whenever you sign in. It needs no admin rights.
   `--start-at-login` turns that on again.
 - **To remove it**, do that, quit float, and delete the folder.
 
+### Turning the TV off when you lock the PC
+
+This is optional, and works with Samsung TVs from about 2010 to 2013 that are on your
+network. Later ones need a different method, which float doesn't have.
+
+1. Find the TV's IP address, in its network settings or your router's list. Have the
+   router reserve it, so that it doesn't change.
+2. Add it to `float.conf` as `samsung-tv = <its address>`, then quit float and start it again.
+3. Lock the PC while the dashboard is on the TV. The first time, the TV asks whether to
+   allow float. Allow it with the TV's remote within a minute.
+
+Unlocking the PC casts again, which turns the TV back on if its HDMI-CEC setting is on.
+Samsung calls that Anynet+.
+
+float leaves the TV on if the dashboard wasn't up, such as during a video, or in the few
+seconds after you unlock the PC. It also does if you pause casting or quit. But it can't
+tell if someone has switched the TV to another input with the dashboard still up, so
+locking the PC then turns the TV off while they're watching.
+
 ## The icon
 
 It's a small TV. Point at it to see why it looks the way it does:
@@ -53,6 +72,8 @@ Its menu has:
 
 - **Locking** the PC stops cast. **Unlocking** starts it again, even in screed's quiet
   hours. The server keeps running, so its charts have no gaps.
+- **If float knows your Samsung TV**, locking the PC also turns it off, once the dashboard is
+  off it.
 - **If the server crashes**, float restarts it, waiting longer each time, up to 5 minutes.
   Unlocking the PC or picking Cast now restarts it right away.
 - **If the server freezes**, float restarts it. It checks once a minute, and gives up on the
