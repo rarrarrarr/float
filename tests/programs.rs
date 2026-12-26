@@ -29,7 +29,7 @@ use windows_sys::core::w;
 
 type Test = (&'static str, fn(&mut Float));
 
-const TESTS: [Test; 11] = [
+const TESTS: [Test; 12] = [
     ("icon and version details", icon_and_version_details),
     ("install and update", install_and_update),
     ("lock, unlock and quit", lock_unlock_and_quit),
@@ -40,6 +40,7 @@ const TESTS: [Test; 11] = [
     ("the port is in use", the_port_is_in_use),
     ("cast exits by itself", cast_exits_by_itself),
     ("cast never stops", cast_never_stops),
+    ("cast says how the TV is", cast_says_how_the_tv_is),
     ("signing out", signing_out),
 ];
 
@@ -211,6 +212,22 @@ fn cast_never_stops(float: &mut Float) {
     }
     float.wait_for_log("KillCast", 1);
     wait_until("it's killed", || !is_running(cast));
+}
+
+fn cast_says_how_the_tv_is(float: &mut Float) {
+    float.start();
+    float.wait_for_log("state: Casting", 1);
+    float.write_status("failed", "Couldn't cast: no");
+    float.wait_for_log("state: Failed, text: \"Couldn't cast: no\"", 1);
+    float.write_status("waiting", "Showing YouTube.");
+    float.wait_for_log("state: Waiting, text: \"Showing YouTube.\"", 1);
+
+    // The toy leaves its status behind, like a cast that was killed. It checks that float
+    // deletes that before it starts another.
+    float.lock();
+    float.wait_for_page(false);
+    float.unlock();
+    float.wait_for_log("state: Casting", 2);
 }
 
 fn signing_out(float: &mut Float) {
@@ -417,6 +434,11 @@ impl Float {
         }
     }
 
+    /// What a real cast would write.
+    fn write_status(&self, state: &str, text: &str) {
+        write_status(&self.screed().join(".cast"), state, text);
+    }
+
     fn log(&self) -> String {
         fs::read_to_string(self.folder.join("float.log")).unwrap_or_default()
     }
@@ -549,6 +571,18 @@ fn say(text: &str) {
     log.write_all(format!("{text}\n").as_bytes()).unwrap();
 }
 
+fn write_status(folder: &Path, state: &str, text: &str) {
+    let json = format!(r#"{{"tvs":[{{"name":"Toy","state":"{state}","text":"{text}"}}]}}"#);
+    fs::write(folder.join("new.json"), json).unwrap();
+    let mut tries = 0;
+    // This can fail while float is reading the old one.
+    while let Err(error) = fs::rename(folder.join("new.json"), folder.join("status.json")) {
+        tries += 1;
+        assert!(tries < 100, "{error}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn play_server() {
     let port: u16 = env::var("PORT").unwrap().parse().unwrap();
     assert_eq!(env::var("NODE_ENV").unwrap(), "production");
@@ -571,6 +605,10 @@ fn play_cast() {
     if Path::new("cast-fails").exists() {
         process::exit(7);
     }
+    let folder = PathBuf::from(env::var_os("CAST_FOLDER").unwrap());
+    assert!(!folder.join("status.json").exists(), "an old status");
+    fs::create_dir_all(&folder).unwrap();
+    write_status(&folder, "casting", "Casting.");
     let id = process::id();
     say(&format!("cast {id} page on"));
     assert_eq!(env::args().nth(2).as_deref(), Some("--stop-with-stdin"));

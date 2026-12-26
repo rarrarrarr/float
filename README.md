@@ -10,7 +10,8 @@ Manager shows screed's own two programs separately, as `bun.exe`.
 ## Setting it up
 
 You need [Rust](https://rustup.rs/), Bun, and a copy of screed that already works,
-with a `cast.toml` and a `cast` that has `--stop-with-stdin`.
+with a `cast.toml` and a `cast` that has `--stop-with-stdin` and writes
+`.cast/status.json`.
 
 1. Copy `float.example.conf` to `float.conf`, and fill in where Bun and screed are.
    Use `bun.exe` itself, not a shim.
@@ -31,9 +32,16 @@ Windows start it whenever you sign in. It needs no admin rights.
 
 ## The icon
 
-It's a small TV: green while cast is running, empty while it's off, and red with a "!" if
-something is wrong. Point at it to see why. Green doesn't always mean that the dashboard
-is on the TV, because cast waits if the TV is in use.
+It's a small TV. Point at it to see why it looks the way it does:
+
+- **Green:** the dashboard is on every TV, as far as cast can tell. A Chromecast doesn't
+  say whether its TV is on.
+- **Empty:** it isn't, but nothing is wrong. Casting is off or just starting, a TV is in
+  use, or it's screed's quiet hours.
+- **Red with a "!":** something is wrong. For example, cast can't find a Chromecast, or the
+  server has stopped.
+
+Its menu has:
 
 - **Open Glance** opens the dashboard in your browser.
 - **Cast now** resumes casting if it's paused, and otherwise restarts it.
@@ -60,7 +68,8 @@ is on the TV, because cast waits if the TV is in use.
   dashboard off the TV first. Ending the whole process tree kills cast too, which leaves
   the dashboard on the TV.
 
-float writes what it does to `float.log`, next to `float.conf`.
+float writes what it does to `float.log`, next to `float.conf`. The log can name your TVs
+and what's on them, so read it before sharing it.
 
 ## Working on it
 

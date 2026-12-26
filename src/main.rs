@@ -10,6 +10,7 @@ mod install;
 mod log;
 mod process;
 mod settings;
+mod status;
 mod tray;
 mod windows;
 

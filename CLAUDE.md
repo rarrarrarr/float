@@ -25,6 +25,9 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 - `app.rs` carries the actions out. `windows.rs` has the hidden window, and turns
   Windows messages into events. `process.rs` starts and watches programs, and `tray.rs`
   has the icon and menu. `install.rs` is only for `--install`.
+- `status.rs` reads `.cast/status.json` in screed's folder, where cast says how each TV is
+  doing. screed's README describes it. float deletes it before starting cast, because a
+  killed one leaves its last status behind.
 - `icon.rs` draws the icon. `build.rs` uses it too, and writes the resource file that gives
   `float.exe` its icon and version details. So `icon.rs` can't use the rest of float.
 - One thread does all the work. Other threads only wait for something, then post a
