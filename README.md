@@ -41,10 +41,15 @@ is on the TV, because cast waits if the TV is in use.
 - **Locking** the PC stops cast. **Unlocking** starts it again, even in screed's quiet
   hours. The server keeps running, so its charts have no gaps.
 - **If the server crashes**, float restarts it, waiting longer each time, up to 5 minutes.
+  Unlocking the PC or picking Cast now restarts it right away.
+- **If the server doesn't answer** within 30 seconds, the icon says so. float keeps asking,
+  and starts cast once it does.
 - **If cast exits by itself**, float leaves it off until you unlock the PC or pick Cast
   now, so that it can't turn the TV on at night.
 - **If the server's port is in use**, float says so and tries again at the next unlock or
   Cast now. Another copy of the server is the likely reason.
+- **If cast won't stop**, float kills it after 90 seconds. The icon then says that the TV may
+  still show the dashboard, until the next cast replaces it.
 - **If float crashes or is killed**, the server stops with it, and cast takes the
   dashboard off the TV first. Ending the whole process tree kills cast too, which leaves
   the dashboard on the TV.
@@ -53,5 +58,9 @@ float writes what it does to `float.log`, next to `float.conf`.
 
 ## Working on it
 
-Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`. Quit float before
-building a release, because Windows won't replace a program that's running.
+Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`. Some of the tests run
+float itself with toy programs in place of screed's, so its icons show up in the taskbar
+for a few seconds. They don't touch the TV, or the float you're using.
+
+Quit float before building a release, because Windows won't replace a program that's
+running.
