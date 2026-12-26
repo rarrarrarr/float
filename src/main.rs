@@ -5,23 +5,26 @@
 
 mod app;
 mod control;
+mod install;
 mod log;
 mod process;
 mod settings;
 mod tray;
 mod windows;
 
+use std::env;
 use std::error::Error;
-use std::{env, fs};
 
 use app::App;
 
 fn main() {
     let result = match env::args().nth(1).as_deref() {
         None => run(),
-        Some("--start-at-login") => windows::start_at_login(true)
+        Some("--install") => install::install().map(|text| windows::tell(&text)),
+        Some("--start-at-login") => install::installed_or_this()
+            .and_then(|program| windows::start_at_login(Some(&program)))
             .map(|()| windows::tell("float will start when you sign in to Windows.")),
-        Some("--no-start-at-login") => windows::start_at_login(false)
+        Some("--no-start-at-login") => windows::start_at_login(None)
             .map(|()| windows::tell("float won't start when you sign in to Windows.")),
         Some(other) => Err(format!("float doesn't know \"{other}\".").into()),
     };
@@ -37,17 +40,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         windows::tell("float is already running. Look for its icon in the taskbar.");
         return Ok(());
     };
-    let name = settings::FILE_NAME;
-    let file = settings::find(&env::current_exe()?).ok_or_else(|| {
-        format!("There's no {name} next to float or in a folder above it. See README.md.")
-    })?;
-    let settings = settings::parse(&fs::read_to_string(&file)?)
-        .map_err(|error| format!("Can't use {}: {error}", file.display()))?;
-    for path in [&settings.bun, &settings.screed] {
-        if !path.exists() {
-            return Err(format!("{name} says {}, which isn't there.", path.display()).into());
-        }
-    }
+    let file = settings::find(&env::current_exe()?)?;
+    let settings = settings::load(&file)?;
     let folder = file
         .parent()
         .ok_or("The settings file isn't in a folder.")?;

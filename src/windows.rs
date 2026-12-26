@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::error::Error;
 use std::io;
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::thread;
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT,
-    WPARAM,
+    WAIT_OBJECT_0, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
@@ -24,25 +25,28 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification,
     WTSSessionInfoEx,
 };
-use windows_sys::Win32::System::Threading::{CreateMutexW, SetProcessShutdownParameters};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, SetProcessShutdownParameters,
+    WaitForSingleObject,
+};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MB_ICONINFORMATION,
-    MB_SETFOREGROUND, MSG, MessageBoxW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-    SW_SHOWNORMAL, SetTimer, TranslateMessage, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
-    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WTS_SESSION_LOCK,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW,
+    GetWindowThreadProcessId, KillTimer, MB_ICONINFORMATION, MB_SETFOREGROUND, MSG, MessageBoxW,
+    PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WTS_SESSION_LOCK,
     WTS_SESSION_UNLOCK,
 };
 use windows_sys::core::w;
 
 use crate::app::App;
-use crate::control::Event;
+use crate::control::{CAST_STOP_SECS, Event};
 use crate::tray::Command;
 
-const RUN_KEY: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const NAME: *const u16 = w!("float");
 
 /// What the window passes on to the app.
@@ -203,7 +207,7 @@ pub fn create_window() -> Result<Window, Box<dyn Error>> {
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
             NAME,
-            NAME,
+            title().as_ptr(),
             WS_OVERLAPPED,
             0,
             0,
@@ -229,6 +233,21 @@ pub fn create_window() -> Result<Window, Box<dyn Error>> {
         thread::sleep(Duration::from_secs(1));
     }
     Ok(Window(window as isize))
+}
+
+/// The name of the test that this float is for, so that the tests can run next to the real
+/// one. Not in release builds, because two floats would fight over the TV.
+fn test_name() -> Option<String> {
+    if cfg!(debug_assertions) {
+        std::env::var("FLOAT_TEST").ok()
+    } else {
+        None
+    }
+}
+
+/// The title of the hidden window, which is how another float finds it.
+fn title() -> Vec<u16> {
+    wide(&test_name().unwrap_or("float".to_owned()))
 }
 
 /// Handles messages until the app quits.
@@ -273,11 +292,7 @@ pub fn is_locked() -> bool {
 /// None if another float is running. Keep the result for as long as this one runs.
 pub fn only_one() -> Option<OwnedHandle> {
     let mut name = r"Local\float-tray-app".to_owned();
-    // So that the tests can run next to the real one. Not in release builds, because two
-    // floats would fight over the TV.
-    if cfg!(debug_assertions)
-        && let Ok(test) = std::env::var("FLOAT_TEST")
-    {
+    if let Some(test) = test_name() {
         name = format!("{name}-{test}");
     }
     unsafe {
@@ -289,6 +304,30 @@ pub fn only_one() -> Option<OwnedHandle> {
         let mutex = OwnedHandle::from_raw_handle(mutex);
         (!exists).then_some(mutex)
     }
+}
+
+/// Has the float that's running quit, if there is one, and waits until it has. It takes the
+/// page off the TV first.
+pub fn quit_running() -> Result<(), Box<dyn Error>> {
+    let process = unsafe {
+        let window = FindWindowW(NAME, title().as_ptr());
+        if window.is_null() {
+            return Ok(());
+        }
+        let mut id = 0;
+        GetWindowThreadProcessId(window, &mut id);
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, id);
+        if process.is_null() || PostMessageW(window, WM_CLOSE, 0, 0) == 0 {
+            let error = io::Error::last_os_error();
+            return Err(format!("Can't have the running float quit: {error}").into());
+        }
+        OwnedHandle::from_raw_handle(process)
+    };
+    let millis = (CAST_STOP_SECS + 10) * 1000;
+    if unsafe { WaitForSingleObject(process.as_raw_handle(), millis) } != WAIT_OBJECT_0 {
+        return Err("The running float didn't quit.".into());
+    }
+    Ok(())
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -311,18 +350,27 @@ pub fn open(target: &str) {
 }
 
 pub fn tell(text: &str) {
+    if test_name().is_some() {
+        return eprintln!("{text}"); // Nobody is there to close a message.
+    }
     let style = MB_ICONINFORMATION | MB_SETFOREGROUND;
     unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), NAME, style) };
 }
 
-pub fn start_at_login(on: bool) -> Result<(), Box<dyn Error>> {
-    let error = if on {
-        let command = wide(&format!("\"{}\"", std::env::current_exe()?.display()));
+/// Has Windows start this program at login, or none.
+pub fn start_at_login(program: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    let key = match test_name() {
+        None => wide(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        Some(test) => wide(&format!(r"Software\{test}")), // Windows ignores this one.
+    };
+    let key = key.as_ptr();
+    let error = if let Some(program) = program {
+        let command = wide(&format!("\"{}\"", program.display()));
         let bytes = size_of_val(&command[..]) as u32;
         let data = command.as_ptr().cast();
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, NAME, REG_SZ, data, bytes) }
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, NAME, REG_SZ, data, bytes) }
     } else {
-        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, NAME) } {
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, NAME) } {
             ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
             error => error,
         }

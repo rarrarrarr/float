@@ -24,7 +24,7 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
   Windows code, so change behavior there, with a test.
 - `app.rs` carries the actions out. `windows.rs` has the hidden window, and turns
   Windows messages into events. `process.rs` starts and watches programs, and `tray.rs`
-  has the icon and menu.
+  has the icon and menu. `install.rs` is only for `--install`.
 - One thread does all the work. Other threads only wait for something, then post a
   message to the window.
 - Windows can call the window while the app is busy, so `deliver` in `windows.rs` queues
@@ -49,11 +49,13 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 
 - Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`. GitHub runs all three
   on every pull request, where lint warnings fail too, and scans the code with CodeQL.
-- `cargo build --release` fails while float is running from `target\release`. Quit it
-  from its menu first, and never kill the user's copy.
+- The user's float is in `%LOCALAPPDATA%\Programs\float`, with its own `float.conf` and
+  `float.log`. `target\release\float.exe --install` updates it, which takes the page off
+  the TV for a moment, so ask first. Never kill it.
 - `tests/programs.rs` runs the real `float.exe` with toy programs, which the test program
   plays itself. Add a test there for anything about starting, stopping or killing. Wait for
   something to happen, never for a length of time, because GitHub's PCs are slow.
 - Those tests can run next to the user's float, because each has its own folder, port and
-  `FLOAT_TEST`, and sends messages only to a process it started. Keep it that way.
+  `FLOAT_TEST`. That names its window, its only-one lock and its login entry, so a test
+  can't reach the real ones. Keep it that way.
 - `float.log` shows each event and what float did about it.
