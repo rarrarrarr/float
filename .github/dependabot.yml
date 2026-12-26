@@ -1,0 +1,32 @@
+# Opens pull requests for new versions. The 7 days are so that a hijacked release is
+# likely found out before it gets here.
+version: 2
+updates:
+  # This doesn't update the version of Rust itself, which is set in workflows/test.yml.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      # Anything bigger gets a pull request of its own. For versions that start with 0,
+      # a new middle number can break things.
+      small-updates:
+        patterns: ["*"]
+        update-types: [patch]
+    ignore:
+      # Held at the newest version that tray-icon accepts, so that there's only one copy.
+      # When tray-icon moves on, change this one by hand.
+      - dependency-name: windows-sys
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

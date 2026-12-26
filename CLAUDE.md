@@ -6,6 +6,8 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 
 ## Ground rules
 
+- **Every change goes through a pull request.** GitHub refuses pushes to `main`. Start a
+  branch from an up-to-date `main` before editing.
 - **Ask before adding a crate**, and keep them few. Look up versions. `windows-sys` is
   held at the newest version `tray-icon` accepts, so that there's only one copy.
 - **This repo is public.** Keep the user's TV, home setup and folder paths out of code,
@@ -45,7 +47,8 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 
 ## Checking a change
 
-- Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`.
+- Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`. GitHub runs all three
+  on every pull request, where lint warnings fail too, and scans the code with CodeQL.
 - `cargo build --release` fails while float is running from `target\release`. Quit it
   from its menu first, and never kill the user's copy.
 - To try it without the TV, put a copy of `float.exe` in a temporary folder, with a
