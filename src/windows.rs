@@ -30,13 +30,14 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW,
     GetWindowThreadProcessId, KillTimer, MB_ICONINFORMATION, MB_SETFOREGROUND, MSG, MessageBoxW,
-    PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer,
+    PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SW_SHOWNORMAL, SetTimer,
     TranslateMessage, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WTS_SESSION_LOCK,
     WTS_SESSION_UNLOCK,
@@ -130,10 +131,24 @@ fn deliver(message: Message) {
     });
 }
 
-/// Explorer sends this when it has a new taskbar, which has none of the old icons.
+/// Explorer sends this when it has a new taskbar, which has none of the old icons, and when
+/// the scale of the main screen changes.
 pub fn taskbar_created() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
     *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
+/// How wide the taskbar's icons are now. `GetSystemMetrics` would go by the scale that the
+/// screen had when float started.
+pub fn tray_icon_size() -> u32 {
+    let size = unsafe {
+        let dpi = match GetDpiForWindow(FindWindowW(w!("Shell_TrayWnd"), null())) {
+            0 => GetDpiForSystem(), // There's no taskbar yet.
+            dpi => dpi,
+        };
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+    };
+    size.clamp(16, 64) as u32
 }
 
 fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {

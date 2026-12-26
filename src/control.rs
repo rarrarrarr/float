@@ -1,6 +1,8 @@
 //! Decides when to start and stop the two programs. Nothing here touches Windows, so
 //! the tests can cover all of it.
 
+use crate::icon::Look;
+
 /// How long cast gets to stop. Killing it can leave the page on the TV.
 pub const CAST_STOP_SECS: u32 = 90;
 const FIRST_RETRY_SECS: u32 = 5;
@@ -60,14 +62,6 @@ enum Cast {
     Off,
     Running,
     Stopping { secs: u32 },
-}
-
-/// What the tray icon looks like.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Look {
-    Casting,
-    Idle,
-    Problem,
 }
 
 pub struct Control {

@@ -8,9 +8,11 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, ExitCode};
+use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -18,6 +20,7 @@ use windows_sys::Win32::Foundation::{HWND, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::ExtractIconExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_APP, WM_ENDSESSION, WM_TIMER,
     WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
@@ -26,7 +29,8 @@ use windows_sys::core::w;
 
 type Test = (&'static str, fn(&mut Float));
 
-const TESTS: [Test; 10] = [
+const TESTS: [Test; 11] = [
+    ("icon and version details", icon_and_version_details),
     ("install and update", install_and_update),
     ("lock, unlock and quit", lock_unlock_and_quit),
     ("pause and cast now", pause_and_cast_now),
@@ -38,6 +42,24 @@ const TESTS: [Test; 10] = [
     ("cast never stops", cast_never_stops),
     ("signing out", signing_out),
 ];
+
+/// `build.rs` writes these by hand, so this has Windows read them back.
+fn icon_and_version_details(float: &mut Float) {
+    let program = float.folder.join("float.exe");
+    let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+    let (mut large, mut small) = (null_mut(), null_mut());
+    let icons = unsafe { ExtractIconExW(path.as_ptr(), 0, &mut large, &mut small, 1) };
+    assert!(icons == 2 && !large.is_null() && !small.is_null());
+
+    let script = "$it = (Get-Item $env:PROGRAM).VersionInfo
+        $it.FileDescription, $it.FileVersion, $it.ProductVersion, $it.FileVersionRaw -join ' '";
+    let mut powershell = Command::new("powershell");
+    powershell.args(["-NoProfile", "-Command", script]);
+    let output = powershell.env("PROGRAM", program).output().unwrap().stdout;
+    let version = env!("CARGO_PKG_VERSION");
+    let expected = format!("float {version} {version} {version}.0");
+    assert_eq!(String::from_utf8_lossy(&output).trim(), expected);
+}
 
 fn lock_unlock_and_quit(float: &mut Float) {
     float.start();

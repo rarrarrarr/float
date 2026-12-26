@@ -4,10 +4,11 @@ use std::error::Error;
 
 use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{BadIcon, Icon, TrayIcon, TrayIconBuilder};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON, SendMessageW};
+use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
-use crate::control::{Control, Look};
-use crate::windows::taskbar_created;
+use crate::control::Control;
+use crate::icon::{Look, pixels};
+use crate::windows::{taskbar_created, tray_icon_size};
 
 /// What the menu can do.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,8 +49,8 @@ pub struct Tray {
     server: MenuItem,
     cast: MenuItem,
     pause: MenuItem,
-    /// The look and tooltip that the icon has now.
-    shown: Option<(Look, String)>,
+    /// The look, size and tooltip that the icon has now.
+    shown: Option<(Look, u32, String)>,
 }
 
 impl Tray {
@@ -70,7 +71,7 @@ impl Tray {
         ])?;
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_icon(draw(Look::Idle)?)
+            .with_icon(draw(Look::Idle, tray_icon_size())?)
             .build()?;
         Ok(Self {
             icon,
@@ -95,12 +96,12 @@ impl Tray {
             "Pause casting"
         });
 
-        let now = (control.look(), tooltip);
+        let now = (control.look(), tray_icon_size(), tooltip);
         if self.shown.as_ref() == Some(&now) {
             return true;
         }
-        let ok = self.icon.set_icon(draw(now.0).ok()).is_ok()
-            && self.icon.set_tooltip(Some(&now.1)).is_ok();
+        let ok = self.icon.set_icon(draw(now.0, now.1).ok()).is_ok()
+            && self.icon.set_tooltip(Some(&now.2)).is_ok();
         // If it didn't work, tray-icon forgot these, so they have to be set again.
         self.shown = ok.then_some(now);
         ok
@@ -115,61 +116,8 @@ impl Tray {
     }
 }
 
-fn draw(look: Look) -> Result<Icon, BadIcon> {
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
+fn draw(look: Look, size: u32) -> Result<Icon, BadIcon> {
     Icon::from_rgba(pixels(look, size), size, size)
-}
-
-fn pixels(look: Look, size: u32) -> Vec<u8> {
-    // Each pixel is the average of a grid of points, which smooths the edges.
-    const POINTS: u32 = 4;
-    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let (mut sum, mut hits) = ([0u32; 3], 0);
-            for point in 0..POINTS * POINTS {
-                let at = |pixel: u32, part: u32| {
-                    (pixel as f32 + (part as f32 + 0.5) / POINTS as f32) / size as f32
-                };
-                if let Some(color) = color_at(look, at(x, point % POINTS), at(y, point / POINTS)) {
-                    hits += 1;
-                    for (total, part) in sum.iter_mut().zip(color) {
-                        *total += u32::from(part);
-                    }
-                }
-            }
-            rgba.extend(sum.map(|total| total.checked_div(hits).unwrap_or(0) as u8));
-            rgba.push((hits * 255 / (POINTS * POINTS)) as u8);
-        }
-    }
-    rgba
-}
-
-/// Draws a TV: filled in while casting, with a "!" if there's a problem, and otherwise
-/// empty. `x` and `y` go from 0 to 1, and None is see-through.
-fn color_at(look: Look, x: f32, y: f32) -> Option<[u8; 3]> {
-    // Shows up on both a light and a dark taskbar.
-    const FRAME: [u8; 3] = [140, 140, 140];
-    const GREEN: [u8; 3] = [46, 170, 80];
-    const RED: [u8; 3] = [220, 60, 50];
-    const WHITE: [u8; 3] = [255, 255, 255];
-    let within = |left: f32, top: f32, right: f32, bottom: f32| {
-        (left..right).contains(&x) && (top..bottom).contains(&y)
-    };
-
-    if within(0.125, 0.1875, 0.875, 0.6875) {
-        let mark = within(0.4375, 0.25, 0.5625, 0.5) || within(0.4375, 0.5625, 0.5625, 0.625);
-        match look {
-            Look::Casting => Some(GREEN),
-            Look::Problem if mark => Some(WHITE),
-            Look::Problem => Some(RED),
-            Look::Idle => None,
-        }
-    } else if within(0.0, 0.0625, 1.0, 0.8125) || within(0.25, 0.875, 0.75, 1.0) {
-        Some(FRAME)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -184,15 +132,5 @@ mod tests {
         }
         assert_eq!(Command::from_id("other"), None);
         assert_eq!(Command::from_number(99), None);
-    }
-
-    #[test]
-    fn each_look_is_different_at_any_size() {
-        for size in [16, 20, 24, 32] {
-            let [casting, idle, problem] =
-                [Look::Casting, Look::Idle, Look::Problem].map(|look| pixels(look, size));
-            assert_eq!(casting.len(), (size * size * 4) as usize);
-            assert!(casting != idle && idle != problem && casting != problem);
-        }
     }
 }

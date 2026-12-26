@@ -25,6 +25,8 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 - `app.rs` carries the actions out. `windows.rs` has the hidden window, and turns
   Windows messages into events. `process.rs` starts and watches programs, and `tray.rs`
   has the icon and menu. `install.rs` is only for `--install`.
+- `icon.rs` draws the icon. `build.rs` uses it too, and writes the resource file that gives
+  `float.exe` its icon and version details. So `icon.rs` can't use the rest of float.
 - One thread does all the work. Other threads only wait for something, then post a
   message to the window.
 - Windows can call the window while the app is busy, so `deliver` in `windows.rs` queues
@@ -42,6 +44,8 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
   use them up.
 - Use `CREATE_NO_WINDOW`, not `DETACHED_PROCESS`. The server runs `git` and `gh`, which
   would open windows if they had no hidden console to share.
+- `GetSystemMetrics` goes by the screen's scale when float started. For sizes now, use
+  `GetSystemMetricsForDpi` with the taskbar's DPI.
 - The window is a normal one that's never shown. Message-only windows aren't told about
   sign-outs or new taskbars.
 
