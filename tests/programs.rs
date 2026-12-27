@@ -29,7 +29,7 @@ use windows_sys::core::w;
 
 type Test = (&'static str, fn(&mut Float));
 
-const TESTS: [Test; 15] = [
+const TESTS: [Test; 16] = [
     ("icon and version details", icon_and_version_details),
     ("install and update", install_and_update),
     ("lock, unlock and quit", lock_unlock_and_quit),
@@ -44,6 +44,7 @@ const TESTS: [Test; 15] = [
     ("cast says how the TV is", cast_says_how_the_tv_is),
     ("locking turns the TV off", locking_turns_the_tv_off),
     ("the TV asks for too long", the_tv_asks_for_too_long),
+    ("the TV stays off", the_tv_stays_off),
     ("signing out", signing_out),
 ];
 
@@ -266,9 +267,48 @@ fn locking_turns_the_tv_off(float: &mut Float) {
     float.wait_for_log("state: Casting", 2);
 
     float.lock();
-    let mut stream = answer_float(&tv);
-    assert!(!float.page_is_on(), "the page should go first");
-    assert_eq!(float.log().matches("TurnOffTv").count(), 1);
+    let_float_turn_off(&tv, || {
+        assert!(!float.page_is_on(), "the page should go first");
+        assert_eq!(float.log().matches("TurnOffTv").count(), 1);
+    });
+    float.wait_for_log("Turned the TV off.", 1);
+}
+
+fn the_tv_stays_off(float: &mut Float) {
+    let tv = float.add_tv();
+    float.start();
+    float.wait_for_log("state: Casting", 1);
+
+    // This time it comes back on.
+    float.lock();
+    let_float_turn_off(&tv, || {});
+    float.wait_for_log("TvTurnedOff", 1);
+    float.unlock();
+    float.wait_for_log("CheckTvIn", 1);
+    float.post(WM_TIMER, CHECK_TV, 0); // Instead of waiting 20 seconds.
+    float.wait_for_log("TvChecked { on: true }", 1);
+    tv.accept().unwrap(); // Or the TV would take this call for the next one.
+    assert_eq!(float.toy_lines("page").len(), 3, "cast was disturbed");
+
+    // This time it doesn't, so nothing answers.
+    float.lock();
+    let_float_turn_off(&tv, || {});
+    float.wait_for_log("TvTurnedOff", 2);
+    drop(tv);
+    float.unlock();
+    float.wait_for_log("CheckTvIn", 2);
+    float.post(WM_TIMER, CHECK_TV, 0);
+    float.wait_for_log("TvChecked { on: false }", 1);
+    float.wait_for_log("state: Casting", 4);
+    assert_eq!(float.toy_lines("page on").len(), 4);
+    assert_eq!(float.log().matches("CheckTvIn").count(), 2, "one more try");
+    float.check_one_cast_at_a_time();
+}
+
+/// Plays a TV that's told to turn off. `check` runs once float has called.
+fn let_float_turn_off(tv: &TcpListener, check: impl FnOnce()) {
+    let mut stream = answer_float(tv);
+    check();
     say_as_tv(&mut stream, &[10, 0, 2, 0, 0, 0]); // It's asking someone.
     say_as_tv(&mut stream, &[0x64, 0, 1, 0]);
     // KEY_POWEROFF.
@@ -277,7 +317,6 @@ fn locking_turns_the_tv_off(float: &mut Float) {
     stream.read_exact(&mut request).unwrap();
     assert_eq!(&request, press);
     say_as_tv(&mut stream, &[0, 0, 0, 0]);
-    float.wait_for_log("Turned the TV off.", 1);
 }
 
 fn the_tv_asks_for_too_long(float: &mut Float) {
@@ -387,6 +426,7 @@ const RETRY_SERVER: usize = 1;
 const STOP_TICK: usize = 2;
 const SERVER_SLOW: usize = 4;
 const CHECK_SERVER: usize = 6;
+const CHECK_TV: usize = 7;
 const ON_COMMAND: u32 = WM_APP;
 
 /// One float, in a folder of its own.

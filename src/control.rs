@@ -12,6 +12,9 @@ const LONGEST_RETRY_SECS: u32 = 5 * 60;
 const STABLE_SECS: u64 = 10 * 60;
 /// A busy PC can make the server miss one check, so one means nothing.
 const FROZEN_MISSES: u32 = 3;
+/// How long the TV gets to turn on and join the network, once the page is up. A real one
+/// took 12 seconds.
+const TV_WAKE_SECS: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -35,6 +38,12 @@ pub enum Event {
     CastCantStart(String),
     /// What cast says about each TV now. Empty if it hasn't said.
     CastStatus(Vec<Tv>),
+    /// float turned the TV off.
+    TvTurnedOff,
+    /// Whether the TV came back on, a while after the page went up.
+    TvChecked {
+        on: bool,
+    },
     /// Another second has passed while cast was stopping.
     StopTick,
     Locked,
@@ -55,6 +64,8 @@ pub enum Action {
     CloseCastInput,
     KillCast,
     TurnOffTv,
+    /// `TvChecked` follows, unless cast stops first.
+    CheckTvIn(u32),
     SavePaused(bool),
     Exit,
 }
@@ -91,6 +102,10 @@ pub struct Control {
     page_left: bool,
     /// Whether float knows a TV that it can turn off.
     can_turn_off_tv: bool,
+    /// float turned the TV off, and hasn't checked since that casting turned it back on.
+    tv_was_off: bool,
+    /// A check is on its way for the running cast.
+    checking_tv: bool,
     locked: bool,
     paused: bool,
     quitting: bool,
@@ -112,6 +127,8 @@ impl Control {
             tvs: Vec::new(),
             page_left: false,
             can_turn_off_tv: false,
+            tv_was_off: false,
+            checking_tv: false,
             locked,
             paused,
             quitting: false,
@@ -172,6 +189,16 @@ impl Control {
                 self.cast_problem = Some(why);
             }
             Event::CastStatus(tvs) => self.tvs = tvs,
+            Event::TvTurnedOff => self.tv_was_off = true,
+            Event::TvChecked { on } => {
+                if self.is_casting() && self.tv_was_off {
+                    // Only one more try. The TV may be unplugged.
+                    self.tv_was_off = false;
+                    if !on && self.page_is_up() {
+                        self.stop_cast(&mut actions); // It starts again once it's off.
+                    }
+                }
+            }
             Event::StopTick => {
                 if let Cast::Stopping { secs } = &mut self.cast {
                     *secs += 1;
@@ -213,8 +240,14 @@ impl Control {
                 self.cast = Cast::Running;
                 self.page_left = false;
                 self.tvs.clear();
+                self.checking_tv = false;
                 actions.push(Action::StartCast);
             }
+        }
+        // A new cast should turn the TV back on, but sometimes the TV misses that.
+        if self.tv_was_off && !self.checking_tv && self.is_casting() && self.page_is_up() {
+            self.checking_tv = true;
+            actions.push(Action::CheckTvIn(TV_WAKE_SECS));
         }
         actions
     }
@@ -430,6 +463,86 @@ mod tests {
         let mut control = casting().turning_off_tv(true);
         assert_eq!(control.handle(EXITED), [], "it stopped by itself");
         assert_eq!(control.handle(Event::Locked), []);
+    }
+
+    /// Unlocked, after a lock that turned the TV off. The page is up again.
+    fn casting_after_tv_was_off() -> Control {
+        let mut control = casting().turning_off_tv(true);
+        control.handle(Event::Locked);
+        assert_eq!(control.handle(EXITED), [Action::TurnOffTv]);
+        assert_eq!(control.handle(Event::TvTurnedOff), []);
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
+        assert_eq!(control.handle(tvs(&[TvState::Waiting])), []);
+        assert_eq!(control.handle(tvs(&[TvState::Casting])), [CHECK_TV]);
+        control
+    }
+
+    const CHECK_TV: Action = Action::CheckTvIn(TV_WAKE_SECS);
+    const TV_ON: Event = Event::TvChecked { on: true };
+    const TV_OFF: Event = Event::TvChecked { on: false };
+
+    #[test]
+    fn a_tv_that_stays_off_gets_one_more_cast() {
+        let mut control = casting_after_tv_was_off();
+        assert_eq!(control.handle(TV_OFF), [Action::CloseCastInput]);
+        assert_eq!(control.handle(EXITED), [Action::StartCast]);
+        assert_eq!(control.handle(tvs(&[TvState::Casting])), []);
+        assert_eq!(control.handle(TV_OFF), []);
+    }
+
+    #[test]
+    fn a_tv_that_came_on_is_left_alone() {
+        let mut control = casting_after_tv_was_off();
+        assert_eq!(control.handle(TV_ON), []);
+        // The page coming and going doesn't bring another check.
+        assert_eq!(control.handle(tvs(&[TvState::Failed])), []);
+        assert_eq!(control.handle(tvs(&[TvState::Casting])), []);
+    }
+
+    #[test]
+    fn a_tv_showing_something_else_is_left_alone() {
+        let mut control = casting_after_tv_was_off();
+        assert_eq!(control.handle(tvs(&[TvState::Waiting])), []);
+        assert_eq!(control.handle(TV_OFF), []);
+    }
+
+    #[test]
+    fn the_tv_is_checked_only_if_float_turned_it_off() {
+        let mut control = casting().turning_off_tv(true);
+        control.handle(Event::Locked);
+        assert_eq!(control.handle(EXITED), [Action::TurnOffTv]);
+        // It couldn't, so there's no `TvTurnedOff`.
+        control.handle(Event::Unlocked);
+        assert_eq!(control.handle(tvs(&[TvState::Casting])), []);
+    }
+
+    #[test]
+    fn the_tv_is_checked_if_it_goes_off_after_the_page_is_up() {
+        let mut control = casting().turning_off_tv(true);
+        control.handle(Event::Locked);
+        control.handle(EXITED);
+        control.handle(Event::Unlocked);
+        control.handle(tvs(&[TvState::Casting]));
+        assert_eq!(control.handle(Event::TvTurnedOff), [CHECK_TV]);
+    }
+
+    #[test]
+    fn a_check_that_a_lock_cut_short_happens_after_the_next_unlock() {
+        let mut control = casting_after_tv_was_off();
+        assert_eq!(control.handle(Event::Locked), [Action::CloseCastInput]);
+        assert_eq!(control.handle(TV_OFF), []);
+        // The TV is still off, so this can't turn it off again.
+        assert_eq!(control.handle(EXITED), [Action::TurnOffTv]);
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
+        assert_eq!(control.handle(tvs(&[TvState::Casting])), [CHECK_TV]);
+    }
+
+    #[test]
+    fn cast_now_gives_the_tv_its_time_again() {
+        let mut control = casting_after_tv_was_off();
+        assert_eq!(control.handle(Event::CastNow), [Action::CloseCastInput]);
+        assert_eq!(control.handle(EXITED), [Action::StartCast]);
+        assert_eq!(control.handle(tvs(&[TvState::Casting])), [CHECK_TV]);
     }
 
     #[test]

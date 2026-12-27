@@ -127,11 +127,19 @@ impl App {
                 let _ = fs::remove_file(&self.cast_file);
                 self.decide(Event::CastExited { code });
             }
+            Message::CheckTv => {
+                self.window.stop_timer(Timer::CheckTv);
+                self.check_tv();
+            }
+            Message::TvChecked { cast_run, on } if cast_run == self.cast_run => {
+                self.decide(Event::TvChecked { on });
+            }
             // About an earlier run.
             Message::ServerReady { .. }
             | Message::ServerChecked { .. }
             | Message::ServerExited { .. }
-            | Message::CastExited { .. } => {}
+            | Message::CastExited { .. }
+            | Message::TvChecked { .. } => {}
             Message::AddIcon => {
                 self.window.stop_timer(Timer::AddIcon);
                 self.tray.add_again();
@@ -198,6 +206,7 @@ impl App {
             self.window.set_timer(Timer::CheckCast, CHECK_CAST_MS);
         } else {
             self.window.stop_timer(Timer::CheckCast);
+            self.window.stop_timer(Timer::CheckTv);
         }
         if !self.tray.show(&self.control) {
             // Right after signing in, there may be no taskbar yet, or a busy one.
@@ -234,6 +243,7 @@ impl App {
                 }
             }
             Action::TurnOffTv => self.turn_off_tv(),
+            Action::CheckTvIn(secs) => self.window.set_timer(Timer::CheckTv, secs * 1000),
             Action::SavePaused(paused) => {
                 let saved = if paused {
                     fs::write(&self.paused_file, "")
@@ -363,15 +373,32 @@ impl App {
             return;
         };
         self.tv_wanted = Arc::default();
-        let wanted = self.tv_wanted.clone();
+        let (window, wanted) = (self.window, self.tv_wanted.clone());
         let turning_off = thread::Builder::new()
             .stack_size(SMALL_STACK)
             .spawn(move || match tv::turn_off(address, &wanted) {
-                Ok(()) => log::write("Turned the TV off."),
+                Ok(()) => {
+                    log::write("Turned the TV off.");
+                    window.post_tv_turned_off();
+                }
                 Err(error) => log::write(&format!("Didn't turn the TV off: {error}")),
             });
         if let Err(error) = turning_off {
             log::write(&format!("Can't turn the TV off: {error}"));
+        }
+    }
+
+    /// On another thread, because a TV that's off takes a while to give up on.
+    fn check_tv(&self) {
+        let Some(address) = self.settings.samsung_tv else {
+            return;
+        };
+        let (window, cast_run) = (self.window, self.cast_run);
+        let asking = thread::Builder::new()
+            .stack_size(SMALL_STACK)
+            .spawn(move || window.post_tv_checked(cast_run, tv::is_on(address)));
+        if let Err(error) = asking {
+            log::write(&format!("Can't check the TV: {error}"));
         }
     }
 

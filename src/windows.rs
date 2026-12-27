@@ -61,8 +61,10 @@ pub enum Message {
     ServerChecked { run: usize, answered: bool },
     ServerExited { run: usize, code: i32 },
     CastExited { run: usize, code: i32 },
+    TvChecked { cast_run: usize, on: bool },
     AddIcon,
     CheckCast,
+    CheckTv,
     CheckServer,
     SessionEnding,
 }
@@ -75,6 +77,7 @@ pub enum Timer {
     ServerSlow,
     CheckCast,
     CheckServer,
+    CheckTv,
 }
 
 const ON_COMMAND: u32 = WM_APP;
@@ -82,6 +85,8 @@ const ON_SERVER_READY: u32 = WM_APP + 1;
 const ON_SERVER_EXITED: u32 = WM_APP + 2;
 const ON_CAST_EXITED: u32 = WM_APP + 3;
 const ON_SERVER_CHECKED: u32 = WM_APP + 4;
+const ON_TV_TURNED_OFF: u32 = WM_APP + 5;
+const ON_TV_CHECKED: u32 = WM_APP + 6;
 
 /// The hidden window. A number and not a pointer, so that other threads can post to it.
 #[derive(Clone, Copy)]
@@ -106,6 +111,14 @@ impl Window {
 
     pub fn post_cast_exited(self, run: usize, code: i32) {
         self.post(ON_CAST_EXITED, run, code);
+    }
+
+    pub fn post_tv_turned_off(self) {
+        self.post(ON_TV_TURNED_OFF, 0, 0);
+    }
+
+    pub fn post_tv_checked(self, cast_run: usize, on: bool) {
+        self.post(ON_TV_CHECKED, cast_run, on.into());
     }
 
     fn post(self, id: u32, wparam: usize, lparam: i32) {
@@ -172,6 +185,11 @@ fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
         },
         ON_SERVER_EXITED => Message::ServerExited { run, code },
         ON_CAST_EXITED => Message::CastExited { run, code },
+        ON_TV_TURNED_OFF => Message::Event(Event::TvTurnedOff),
+        ON_TV_CHECKED => Message::TvChecked {
+            cast_run: run,
+            on: code != 0,
+        },
         WM_WTSSESSION_CHANGE => match wparam as u32 {
             WTS_SESSION_LOCK => Message::Event(Event::Locked),
             WTS_SESSION_UNLOCK => Message::Event(Event::Unlocked),
@@ -183,6 +201,7 @@ fn to_message(id: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
         WM_TIMER if wparam == Timer::ServerSlow as usize => Message::Event(Event::ServerSlow),
         WM_TIMER if wparam == Timer::CheckCast as usize => Message::CheckCast,
         WM_TIMER if wparam == Timer::CheckServer as usize => Message::CheckServer,
+        WM_TIMER if wparam == Timer::CheckTv as usize => Message::CheckTv,
         // This is how `taskkill` without /F asks.
         WM_CLOSE => Message::Command(Command::Quit),
         // With 0, something stopped the sign-out.
