@@ -30,10 +30,11 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
   killed one leaves its last status behind.
 - `tv.rs` turns a Samsung TV off, by pressing a button on its network remote. This is in
   float because only float knows that the PC was locked. To screed, every stop is the same.
+  It can also tell if the TV is on, but only the Chromecast turns it on, by starting a cast.
 - `icon.rs` draws the icon. `build.rs` uses it too, and writes the resource file that gives
   `float.exe` its icon and version details. So `icon.rs` can't use the rest of float.
 - One thread does all the work. Other threads only wait for something, then post a
-  message to the window. The one that turns off the TV just writes to the log.
+  message to the window.
 - Windows can call the window while the app is busy, so `deliver` in `windows.rs` queues
   messages. Don't borrow the app anywhere else.
 
@@ -48,6 +49,9 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
 - The TV is turned off only after cast has exited, only if the PC is still locked, and only
   if the page was up. Otherwise it could turn off a video that someone is watching. A TV that
   asks for permission can take a minute, so `tv_wanted` calls it off if cast starts again.
+- A TV can miss the Chromecast turning it on, so float checks, and restarts cast if it's off.
+  It does this only if float turned the TV off, and only once, or an unplugged TV would make
+  it restart cast forever. A TV that was just turned off may still answer, so don't check early.
 - The 90 seconds are counted in timer ticks, not by a clock, so that sleep doesn't
   use them up.
 - Use `CREATE_NO_WINDOW`, not `DETACHED_PROCESS`. The server runs `git` and `gh`, which

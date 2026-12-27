@@ -41,7 +41,9 @@ network. Later ones need a different method, which float doesn't have.
    allow float. Allow it with the TV's remote within a minute.
 
 Unlocking the PC casts again, which turns the TV back on if its HDMI-CEC setting is on.
-Samsung calls that Anynet+.
+Samsung calls that Anynet+. Sometimes the TV misses it, so float checks 20 seconds after
+the dashboard is back. If the TV isn't on the network, float restarts the cast, once. So if
+you turn the TV off yourself in that time, float may turn it back on.
 
 float leaves the TV on if the dashboard wasn't up, such as during a video, or in the few
 seconds after you unlock the PC. It also does if you pause casting or quit. But it can't
@@ -73,7 +75,7 @@ Its menu has:
 - **Locking** the PC stops cast. **Unlocking** starts it again, even in screed's quiet
   hours. The server keeps running, so its charts have no gaps.
 - **If float knows your Samsung TV**, locking the PC also turns it off, once the dashboard is
-  off it.
+  off it. If the TV is still off soon after you unlock the PC, float casts once more.
 - **If the server crashes**, float restarts it, waiting longer each time, up to 5 minutes.
   Unlocking the PC or picking Cast now restarts it right away.
 - **If the server freezes**, float restarts it. It checks once a minute, and gives up on the

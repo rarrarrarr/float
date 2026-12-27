@@ -24,6 +24,12 @@ pub fn turn_off(address: SocketAddr, cancelled: &AtomicBool) -> Result<(), Strin
     talk(&mut stream, cancelled).map_err(|error| error.to_string())
 }
 
+/// These TVs leave the network when they're off. This doesn't say who's asking, so the TV
+/// has nothing to show.
+pub fn is_on(address: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&address, CONNECT_TIME).is_ok()
+}
+
 fn talk(stream: &mut TcpStream, cancelled: &AtomicBool) -> io::Result<()> {
     let this_pc = stream.local_addr()?.ip().to_string();
     stream.set_read_timeout(Some(ALLOW_TIME))?;
