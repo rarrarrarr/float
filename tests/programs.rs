@@ -115,6 +115,14 @@ fn pause_and_cast_now(float: &mut Float) {
     wait_until("cast was restarted", || {
         float.toy_lines("page on").len() == casts + 1
     });
+    assert_eq!(float.toy_lines("takes over").len(), 2);
+
+    // Unlocking is polite.
+    float.lock();
+    float.wait_for_page(false);
+    float.unlock();
+    float.wait_for_page(true);
+    assert_eq!(float.toy_lines("takes over").len(), 2);
     float.check_one_cast_at_a_time();
 }
 
@@ -755,6 +763,9 @@ fn play_cast() {
     fs::create_dir_all(&folder).unwrap();
     write_status(&folder, "casting", "Casting.");
     let id = process::id();
+    if env::args().any(|arg| arg == "--take-over") {
+        say(&format!("cast {id} takes over"));
+    }
     say(&format!("cast {id} page on"));
     assert_eq!(env::args().nth(2).as_deref(), Some("--stop-with-stdin"));
     let _ = io::stdin().read_to_end(&mut Vec::new());

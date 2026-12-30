@@ -64,7 +64,9 @@ It's a small TV. Point at it to see why it looks the way it does:
 Its menu has:
 
 - **Open Glance** opens the dashboard in your browser.
-- **Cast now** resumes casting if it's paused, and otherwise restarts it.
+- **Cast now** resumes casting if it's paused, and otherwise restarts it. It replaces
+  whatever is on your TVs, even a video. Casts that start any other way wait until a TV is
+  idle.
 - **Pause casting** lasts until you resume it, even if you lock the PC or restart float.
 - **Open logs** opens screed's logs.
 - **Quit** takes the dashboard off the TV, then stops the server. This usually takes a

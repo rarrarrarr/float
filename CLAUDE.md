@@ -44,6 +44,8 @@ dashboard on a TV. See `README.md` for what it does and how to run it.
   it, because it has to outlive a killed float to clean up the TV.
 - Cast that exits by itself isn't restarted until someone unlocks the PC or picks Cast
   now. A fresh cast ignores screed's quiet hours, so it could turn the TV on at night.
+- Only Cast now may replace what's on the TV, by starting cast with `--take-over`. Every other
+  start has to leave a video alone. If that cast can't start soon, the click no longer counts.
 - `cast.pid` lets a new float wait for the cast of one that was killed. Two casts at
   once would fight over the TV and port 4399.
 - The TV is turned off only after cast has exited, only if the PC is still locked, and only

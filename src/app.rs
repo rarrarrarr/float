@@ -25,6 +25,8 @@ use crate::windows::{self, Message, Timer, Window};
 
 const CAST: &str = "src/cast/cast.ts";
 const STOP_FLAG: &str = "--stop-with-stdin";
+/// Lets the first cast replace whatever is on the TV.
+const TAKE_OVER_FLAG: &str = "--take-over";
 /// Exists while casting is paused, so that restarting float doesn't resume it.
 pub const PAUSED_FILE: &str = "paused";
 /// Windows gives up on programs that take longer than about 5 seconds to sign out.
@@ -225,9 +227,9 @@ impl App {
                     server.kill();
                 }
             }
-            Action::StartCast => {
+            Action::StartCast | Action::TakeOver => {
                 self.tv_wanted.store(true, Ordering::Relaxed);
-                if let Err(error) = self.start_cast() {
+                if let Err(error) = self.start_cast(action == Action::TakeOver) {
                     self.decide(Event::CastCantStart(error.to_string()));
                 }
             }
@@ -339,7 +341,7 @@ impl App {
         });
     }
 
-    fn start_cast(&mut self) -> Result<(), Box<dyn Error>> {
+    fn start_cast(&mut self, take_over: bool) -> Result<(), Box<dyn Error>> {
         // Older copies of screed ignore the flag. Those could only be killed, which would
         // leave the page on the TV.
         let source = fs::read_to_string(self.settings.screed.join(CAST))?;
@@ -354,6 +356,9 @@ impl App {
                 "CAST_FOLDER",
                 self.settings.screed.join(status::CAST_FOLDER),
             );
+        if take_over {
+            command.arg(TAKE_OVER_FLAG); // Older copies of screed ignore this one too.
+        }
         // A cast that was killed leaves its last status behind.
         let _ = fs::remove_file(self.status_file());
         let cast = Program::start(&mut command, true)?;
