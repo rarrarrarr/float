@@ -1,6 +1,8 @@
 //! Decides when to start and stop the two programs. Nothing here touches Windows, so
 //! the tests can cover all of it.
 
+use std::mem;
+
 use crate::icon::Look;
 use crate::status::{Tv, TvState};
 
@@ -59,7 +61,10 @@ pub enum Action {
     RetryServerIn(u32),
     /// It has nothing to clean up. `ServerExited` follows.
     KillServer,
+    /// Leaves the TV alone if something else is on it.
     StartCast,
+    /// Starts cast too, but replaces whatever is on the TV.
+    TakeOver,
     /// Asks cast to stop, by closing its input.
     CloseCastInput,
     KillCast,
@@ -96,6 +101,8 @@ pub struct Control {
     /// Why cast is off, if nobody asked for that. It isn't restarted by itself, because a
     /// fresh start ignores screed's quiet hours and could turn the TV on at night.
     cast_problem: Option<String>,
+    /// Someone picked Cast now, so the next cast may replace whatever is on the TV.
+    take_over: bool,
     /// What the running cast last said about each TV.
     tvs: Vec<Tv>,
     /// Cast was killed before it could take the page off the TV. The next cast replaces it.
@@ -124,6 +131,7 @@ impl Control {
                 Cast::Off
             },
             cast_problem: None,
+            take_over: false,
             tvs: Vec::new(),
             page_left: false,
             can_turn_off_tv: false,
@@ -218,6 +226,7 @@ impl Control {
                 self.locked = false;
                 self.set_paused(false, &mut actions);
                 self.try_again(&mut actions);
+                self.take_over = true;
                 self.stop_cast(&mut actions); // It starts again once it's off.
             }
             Event::TogglePause => {
@@ -232,6 +241,11 @@ impl Control {
 
         if self.locked || self.paused || self.quitting {
             self.stop_cast(&mut actions);
+            self.take_over = false;
+        }
+        if !matches!(self.server, Server::Starting | Server::Ready) {
+            // It could be a long wait, and someone may be watching something by then.
+            self.take_over = false;
         }
         if self.cast == Cast::Off {
             if self.quitting {
@@ -241,7 +255,11 @@ impl Control {
                 self.page_left = false;
                 self.tvs.clear();
                 self.checking_tv = false;
-                actions.push(Action::StartCast);
+                actions.push(if mem::take(&mut self.take_over) {
+                    Action::TakeOver
+                } else {
+                    Action::StartCast
+                });
             }
         }
         // A new cast should turn the TV back on, but sometimes the TV misses that.
@@ -450,7 +468,7 @@ mod tests {
             (&[Event::TogglePause, Event::Locked], &[]),
             (&[Event::Quit], &[Action::Exit]),
             (&[Event::Locked, Event::Quit], &[Action::Exit]),
-            (&[Event::CastNow], &[Action::StartCast]),
+            (&[Event::CastNow], &[Action::TakeOver]),
             (&[Event::Locked, Event::Unlocked], &[Action::StartCast]),
             (&[Event::CastNow, Event::Locked], &[Action::TurnOffTv]),
         ] {
@@ -541,7 +559,7 @@ mod tests {
     fn cast_now_gives_the_tv_its_time_again() {
         let mut control = casting_after_tv_was_off();
         assert_eq!(control.handle(Event::CastNow), [Action::CloseCastInput]);
-        assert_eq!(control.handle(EXITED), [Action::StartCast]);
+        assert_eq!(control.handle(EXITED), [Action::TakeOver]);
         assert_eq!(control.handle(tvs(&[TvState::Casting])), [CHECK_TV]);
     }
 
@@ -568,7 +586,7 @@ mod tests {
         assert_eq!(control.handle(Event::ServerReady), []);
         assert_eq!(
             control.handle(Event::CastNow),
-            [Action::SavePaused(false), Action::StartCast]
+            [Action::SavePaused(false), Action::TakeOver]
         );
     }
 
@@ -577,12 +595,59 @@ mod tests {
         let mut control = casting();
         assert_eq!(control.handle(Event::CastNow), [Action::CloseCastInput]);
         assert_eq!(control.handle(Event::CastNow), []);
-        assert_eq!(control.handle(EXITED), [Action::StartCast]);
+        assert_eq!(control.handle(EXITED), [Action::TakeOver]);
+    }
+
+    #[test]
+    fn only_the_cast_right_after_cast_now_takes_over() {
+        let mut control = casting();
+        control.handle(Event::CastNow);
+        assert_eq!(control.handle(EXITED), [Action::TakeOver]);
+        control.handle(Event::Locked);
+        control.handle(EXITED);
+        assert_eq!(control.handle(Event::Unlocked), [Action::StartCast]);
+
+        // The PC was locked, or casting paused, before the old cast had stopped.
+        for (stop, start) in [
+            (Event::Locked, Event::Unlocked),
+            (Event::TogglePause, Event::TogglePause),
+        ] {
+            let mut control = casting();
+            control.handle(Event::CastNow);
+            control.handle(stop);
+            control.handle(start);
+            assert_eq!(control.handle(EXITED), [Action::StartCast]);
+        }
+    }
+
+    #[test]
+    fn cast_now_takes_over_only_if_the_server_starts_soon() {
+        let crashed = || {
+            let mut control = Control::new(false, false, false);
+            control.handle(Event::ServerExited { ran_secs: 1 });
+            assert_eq!(control.handle(Event::CastNow), [Action::StartServer]);
+            control
+        };
+        assert_eq!(crashed().handle(Event::ServerReady), [Action::TakeOver]);
+
+        for problem in [
+            Event::ServerSlow,
+            Event::ServerExited { ran_secs: 1 },
+            Event::PortInUse,
+        ] {
+            let mut control = crashed();
+            control.handle(problem);
+            control.handle(Event::ServerRetryDue);
+            assert_eq!(control.handle(Event::ServerReady), [Action::StartCast]);
+        }
     }
 
     #[test]
     fn a_cast_that_exits_by_itself_waits_for_someone() {
-        for wake in [Event::Unlocked, Event::CastNow] {
+        for (wake, start) in [
+            (Event::Unlocked, Action::StartCast),
+            (Event::CastNow, Action::TakeOver),
+        ] {
             let mut control = casting();
             assert_eq!(control.handle(Event::CastExited { code: 1 }), []);
             assert_eq!(control.look(), Look::Problem);
@@ -591,7 +656,7 @@ mod tests {
             control.handle(Event::ServerExited { ran_secs: 1 });
             control.handle(Event::ServerRetryDue);
             assert_eq!(control.handle(Event::ServerReady), []);
-            assert_eq!(control.handle(wake), [Action::StartCast]);
+            assert_eq!(control.handle(wake), [start]);
             assert_eq!(control.look(), Look::Idle);
         }
     }
